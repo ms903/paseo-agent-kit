@@ -1,0 +1,49 @@
+# INSTALL_FOR_AGENT — 唯一确定性安装入口
+
+你正在帮用户部署 `paseo-agent-kit`。**请严格遵守以下确定性步骤，禁止自由发挥或手改宿主 `~/.paseo/config.json` 的无关字段。**
+
+## 硬性安全规则
+
+1. **只执行本仓库提供的确定性脚本**（`scripts/install.py`、`scripts/verify_setup.py`、`scripts/rollback.py`），不得绕过脚本直接覆盖 `~/.paseo/config.json` 或覆盖宿主已有的实体 Skill 目录。
+2. **禁止泄露敏感信息**：绝不打印、回显或提交任何 API Key、Token、`env` 值、认证密码或 `~/.paseo/config.json` 原文。只向用户汇报 `verify_setup.py` 输出的脱敏校验收据。
+3. **默认灰度保留旧 Profile**：除非用户明确要求替换旧 Profile，否则必须携带 `--keep-existing-profiles`。
+4. **失败即回滚**：若 `install.py` 返回非 0 退出码，脚本会自动按事务日志触发精细回滚；若中断未自动回滚，请运行 `python3 scripts/rollback.py <journal_path>` 后如实汇报错误，不得留半截配置。
+
+## 标准安装流程
+
+### 第 1 步：确认参数
+
+根据用户要求确定安装的扩展包组合（`--packs`）：
+- 默认轻量通用：`core`
+- 全量（含科研、前端与文档/PPT）：`core,research,frontend,docs`
+
+检查用户是否要求关闭 PR 自动归档（防止合并时误删被 `.gitignore` 忽略的产物）：若用户同意或要求，追加 `--disable-auto-archive`。
+
+### 第 2 步：执行幂等安装
+
+在仓库根目录执行：
+
+```bash
+python3 scripts/install.py \
+  --packs <用户指定的 packs，默认 core> \
+  --keep-existing-profiles \
+  [--disable-auto-archive] \
+  [--install-external-skills]
+```
+
+> 说明：脚本均采用 Python 标准库（无额外第三方 pip 依赖）+ 宿主已安装的 Paseo CLI / `@getpaseo/client`。不加 `--install-external-skills` 时只安装本地 Kit 配置与自建 Skills（阶段 1 默认）；加上 `--install-external-skills` 时会严格校验 `kit.lock.json` 中每项外部技能均已锁定精确 `pinnedCommit` 与 `skillSubdir`，未锁定则拒绝安装。
+
+### 第 3 步：执行只读校验
+
+```bash
+python3 scripts/verify_setup.py
+```
+
+### 第 4 步：向用户汇报脱敏收据
+
+用简明中文向用户汇报以下结果（严禁包含任何密钥/环境变量值）：
+- 目标 `PASEO_HOME` 与 Paseo 版本
+- 新增/更新的 Worker Providers 与 Profiles（及是否有标记为 `pending_enable` 或 `CORE_NOT_READY` 的项）
+- `daemon.mcp.injectIntoAgents` 与 `daemon.autoArchiveAfterMerge` 当前状态
+- 三侧 CLI（Antigravity / Codex / Grok）技能目录软链与发现状态，以及检测到的既有实体 Skill 目录
+- 事务日志路径（用于日后按需精准回滚）

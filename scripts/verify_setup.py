@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Read-only, redacted verification of the kit's config and skill directories."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+
+sys.dont_write_bytecode = True
+from rollback import DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_check
+from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs
+
+PROTECTED_SKILLS = ("frontend-design", "deep-learning-training", "cityu-hpc", "eehpc", "codex-ppt")
+WORKERS = ("codex-worker", "antigravity-worker", "grok-worker")
+
+
+def safe_boolean(value):
+    return value if isinstance(value, bool) else None
+
+
+def skill_state(path):
+    if path.is_symlink():
+        kind = "symlink" if path.exists() else "broken_symlink"
+    elif path.is_dir():
+        kind = "preserved_host_dir"
+    elif path.exists():
+        kind = "preserved_host_file"
+    else:
+        kind = "absent"
+    readable = path.is_dir() and os.access(path, os.R_OK | os.X_OK)
+    return {"path": str(path), "state": kind, "readable": readable,
+            "skillFileReadable": (path / "SKILL.md").is_file() and os.access(path / "SKILL.md", os.R_OK),
+            "discovery": "directory_readable_discovery_unverified" if readable else "directory_unreadable"}
+
+
+def profile_summary(profile, capabilities, template=None):
+    summary = {key: profile[key] for key in ("id", "name", "provider", "model", "modeId", "thinkingOptionId")
+               if key in profile}
+    options = profile.get("options", {})
+    public_options = {}
+    if isinstance(options.get("auto_accept"), bool):
+        public_options["auto_accept"] = options["auto_accept"]
+    if options.get("sandbox_mode") in ("read-only", "workspace-write", "danger-full-access"):
+        public_options["sandbox_mode"] = options["sandbox_mode"]
+    multi = options.get("features", {}).get("multi_agent_v2")
+    if isinstance(multi, bool):
+        public_options["multi_agent_v2"] = multi
+    summary["options"] = public_options
+    summary.update(profile_readiness(profile, capabilities, template=template))
+    return summary
+
+
+def profile_security_errors(profile, template):
+    reasons = []
+    options = profile.get("options", {})
+    if profile["provider"] != template["provider"]:
+        reasons.append("provider_mismatch")
+    if template["provider"] in ("antigravity-worker", "grok-worker"):
+        if options.get("auto_accept") is not False:
+            reasons.append("auto_accept_not_false")
+    if template["provider"] == "codex-worker":
+        if options.get("features", {}).get("multi_agent_v2") is not False:
+            reasons.append("multi_agent_v2_not_false")
+        if profile["id"] in ("kit_planner_gpt", "kit_validator_sol61"):
+            if options.get("sandbox_mode") != template["options"]["sandbox_mode"]:
+                reasons.append("sandbox_mode_mismatch")
+    if template["provider"] == "antigravity-worker" and profile.get("modeId") == "full-access":
+        reasons.append("full_access_mode")
+    return ["PROFILE_SECURITY_DRIFT:" + profile["id"] + ":" + reason for reason in reasons]
+
+
+def verify(args):
+    _, packs = selected_packs(args.packs)
+    home = Path(args.paseo_home).expanduser().resolve()
+    home_dir = Path(args.home_dir).expanduser().resolve()
+    config_path = home / "config.json"
+    exists = config_path.is_file()
+    config = read_json(config_path) if exists else {}
+    mode = stat.S_IMODE(config_path.stat().st_mode) if exists else None
+    validation = schema_check(config_path, args.probe_script) if exists else {"ok": False, "errors": [{"code": "CONFIG_MISSING"}]}
+    capabilities = probe(home, args.cwd, args.probe_script, readonly=True)
+    available = {name: shutil.which(args.paseo_bin if name == "paseo" else name) is not None
+                 for name in ("agy", "codex", "grok", "paseo", "node")}
+    daemon = config.get("daemon", {})
+    errors = []
+    if not available["agy"]:
+        errors.append("CORE_NOT_READY")
+    if not all(available.values()):
+        errors.append("CLI_MISSING")
+    if not validation.get("ok"):
+        errors.append("CONFIG_SCHEMA_INVALID")
+    if mode != 0o600:
+        errors.append("CONFIG_PERMISSIONS")
+    if not capabilities.get("daemonReachable"):
+        errors.append("DAEMON_UNREACHABLE")
+    if daemon.get("mcp", {}).get("injectIntoAgents") is not True:
+        errors.append("MCP_INJECTION_NOT_ENABLED")
+    catalog = provider_catalog(capabilities)
+    workers = []
+    configured = config.get("agents", {}).get("providers", {})
+    templates = read_json(ROOT / "config/worker-providers.template.json")
+    for worker in WORKERS:
+        entry, measured = configured.get(worker, {}), catalog.get(worker, {})
+        valid = all(entry.get(key) == value for key, value in templates[worker].items())
+        if worker == "codex-worker" and "env" in entry:
+            valid = False
+        workers.append({"provider": worker, "configured": worker in configured,
+                        "configurationValid": valid,
+                        "paseoToolsDisabled": entry.get("paseoTools", {}).get("enabled") is False,
+                        "enabled": safe_boolean(measured.get("enabled")), "status": measured.get("status"),
+                        "modes": [m["id"] for m in measured.get("modes", [])],
+                        "models": [{"id": m["id"], "thinkingOptions": [t["id"] for t in m.get("thinkingOptions", [])]}
+                                   for m in measured.get("models", [])]})
+        if not valid:
+            errors.append("WORKER_CONFIG_INVALID:" + worker)
+        if measured.get("status") not in ("ready", "available") or not measured.get("enabled") or measured.get("error"):
+            errors.append("WORKER_PENDING:" + worker)
+    profiles = daemon.get("agentProfiles", [])
+    expected = {p["id"]: p for p in read_json(ROOT / "config/agent-profiles.template.json")}
+    kit_profiles = [profile_summary(p, capabilities, template=expected.get(p["id"]))
+                    for p in profiles if p["id"].startswith("kit_")]
+    if not expected.keys() <= {p["id"] for p in kit_profiles}:
+        errors.append("KIT_PROFILES_MISSING")
+    for profile in profiles:
+        if profile["id"] in expected:
+            errors.extend(profile_security_errors(profile, expected[profile["id"]]))
+    if any(p["status"] == "pending_enable" for p in kit_profiles):
+        errors.append("PROFILES_PENDING_ENABLE")
+    directories = {}
+    local = {name for pack in packs for name in pack["localSkills"]}
+    for cli, relative in {**SKILL_ROOTS, "agents": ".agents/skills"}.items():
+        directory = home_dir / relative
+        names = local | set(PROTECTED_SKILLS)
+        if directory.is_dir():
+            names.update(p.name for p in directory.iterdir())
+        items = [{"skill": name, **skill_state(directory / name)} for name in sorted(names)]
+        directories[cli] = {**skill_state(directory), "items": items}
+        if cli != "agents":
+            for item in items:
+                if item["skill"] in local and not (item["readable"] and item["skillFileReadable"]):
+                    errors.append("SKILL_UNREADABLE:" + cli + ":" + item["skill"])
+    receipts = home / "kit-receipts"
+
+    def latest(suffix):
+        paths = sorted(receipts.glob("*" + suffix)) if receipts.is_dir() else []
+        return str(paths[-1]) if paths else None
+
+    return {"ok": not errors, "status": "CORE_NOT_READY" if not available["agy"] else "failed" if errors else "ready",
+            "paseoHome": str(home), "paseoVersion": capabilities.get("paseoVersion", validation.get("paseoVersion")),
+            "daemonVersion": capabilities.get("daemonVersion"), "configExists": exists,
+            "configPermissions": oct(mode) if mode is not None else None,
+            "schema": validation, "injectIntoAgents": safe_boolean(daemon.get("mcp", {}).get("injectIntoAgents")),
+            "autoArchiveAfterMerge": safe_boolean(daemon.get("autoArchiveAfterMerge")),
+            "availableCommands": available, "daemonReachable": capabilities.get("daemonReachable", False),
+            "workers": workers, "kitProfiles": kit_profiles,
+            "legacyProfiles": [{key: p[key] for key in ("id", "name", "provider") if key in p}
+                               for p in profiles if not p["id"].startswith("kit_")],
+            "skillDirectories": directories, "latestJournal": latest(".journal.json"),
+            "latestReceipt": latest(".receipt.json"), "errors": errors}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paseo-home", default=os.environ.get("PASEO_HOME", str(Path.home() / ".paseo")))
+    parser.add_argument("--home-dir", default=str(Path.home()))
+    parser.add_argument("--cwd", default=str(ROOT))
+    parser.add_argument("--packs", default="core")
+    parser.add_argument("--paseo-bin", default="paseo")
+    parser.add_argument("--probe-script", default=str(DEFAULT_PROBE))
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    try:
+        receipt = verify(args)
+    except (KitError, OSError, ValueError, KeyError, TypeError) as error:
+        receipt = {"ok": False, "status": "failed",
+                   "error": str(error) if isinstance(error, KitError) else type(error).__name__}
+    print(json.dumps(receipt, ensure_ascii=False, indent=None if args.json else 2))
+    return 0 if receipt["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

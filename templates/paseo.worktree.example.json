@@ -1,0 +1,16 @@
+{
+  "worktree": {
+    "setup": "echo 'Replace with project-specific dependency setup (avoid editable installs pointing at main checkout)'",
+    "teardown": "echo 'Clean temporary worktree caches without touching external persistent artifacts'",
+    "teardownTimeoutMs": 60000
+  },
+  "scripts": {
+    "test": {
+      "command": "pytest -q"
+    },
+    "web": {
+      "type": "service",
+      "command": "npm run dev -- --host 127.0.0.1 --port $PASEO_PORT"
+    }
+  }
+}

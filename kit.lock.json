@@ -1,0 +1,155 @@
+{
+  "kitVersion": "2.5.0-draft",
+  "designRevision": "v2.5",
+  "paseoTestedVersion": "0.18.1",
+  "externalLockPolicy": "External skills MUST pin both pinnedCommit (40-char SHA) and skillSubdir before --install-external-skills is allowed. Stage 1 runs with external installs disabled.",
+  "packs": {
+    "core": {
+      "description": "纯通用多 Agent 编排底座（不依赖 Git、科研或浏览器）",
+      "localSkills": [
+        "paseo-orchestrate",
+        "human-output-gate"
+      ],
+      "externalSkills": [
+        {
+          "name": "verification-before-completion",
+          "source": "obra/superpowers@verification-before-completion",
+          "repo": "https://github.com/obra/superpowers",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "实跑完成门铁律：本回合未跑验证命令并读输出前禁止宣称完成"
+        }
+      ],
+      "hostOptionalSkills": []
+    },
+    "research": {
+      "description": "AI 科研与模型训练扩展包（预注册、results.jsonl 防误归属、科研出图与写作、HPC 巡检）",
+      "localSkills": [
+        "pack-research"
+      ],
+      "externalSkills": [
+        {
+          "name": "scientific-visualization",
+          "source": "k-dense-ai/scientific-agent-skills@scientific-visualization",
+          "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "出版级科研绘图总合同（配色、尺寸快照、矢量/DPI、误差条规范）"
+        },
+        {
+          "name": "matplotlib",
+          "source": "k-dense-ai/scientific-agent-skills@matplotlib",
+          "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "Matplotlib 现代对象接口与多子图 API 参考"
+        },
+        {
+          "name": "seaborn",
+          "source": "k-dense-ai/scientific-agent-skills@seaborn",
+          "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "Seaborn 统计分布与热力图 API 参考"
+        },
+        {
+          "name": "academic-plotting",
+          "source": "orchestra-research/ai-research-skills@academic-plotting",
+          "repo": "https://github.com/Orchestra-Research/AI-Research-SKILLs",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "ML 训练曲线、消融柱状图与混淆矩阵（仅用数据图章节，禁用 AI 生图框图）"
+        },
+        {
+          "name": "scientific-writing",
+          "source": "k-dense-ai/scientific-agent-skills@scientific-writing",
+          "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "科研正文事实合同（证据绑定、确证性/探索性区分、保留阴性结果）"
+        },
+        {
+          "name": "scientific-critical-thinking",
+          "source": "k-dense-ai/scientific-agent-skills@scientific-critical-thinking",
+          "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "独立方法学与统计口径审稿规范"
+        }
+      ],
+      "hostOptionalSkills": [
+        {
+          "name": "deep-learning-training",
+          "note": "宿主本地私有训练技能（若存在于 ~/.codex/skills 或 ~/.agents/skills，只读联动不覆盖）"
+        },
+        {
+          "name": "cityu-hpc",
+          "note": "宿主本地私有 CityU Burgundy HPC 技能"
+        },
+        {
+          "name": "eehpc",
+          "note": "宿主本地私有 CityU EEHPC 技能"
+        }
+      ]
+    },
+    "frontend": {
+      "description": "前端与交互可视化扩展包（审美分工、Service 反向代理、主控浏览器截图验收）",
+      "localSkills": [
+        "pack-frontend"
+      ],
+      "externalSkills": [],
+      "hostOptionalSkills": [
+        {
+          "name": "frontend-design",
+          "note": "宿主本地前端设计技能（若已存在实体目录，只读共存不覆盖）"
+        }
+      ]
+    },
+    "docs": {
+      "description": "清晰人话文档与汇报 PPT 扩展包",
+      "localSkills": [],
+      "externalSkills": [
+        {
+          "name": "doc-coauthoring",
+          "source": "anthropics/skills@doc-coauthoring",
+          "repo": "https://github.com/anthropics/skills",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "仅取 Stage 3 无上下文新鲜读者试读机制，提升人类可读性"
+        },
+        {
+          "name": "humanizer",
+          "source": "blader/humanizer@humanizer",
+          "repo": "https://github.com/blader/humanizer",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "终审去 AI 腔与官腔润色（严禁改动数字、比较方向与引用）"
+        },
+        {
+          "name": "pptx",
+          "source": "anthropics/skills@pptx",
+          "repo": "https://github.com/anthropics/skills",
+          "pinnedCommit": null,
+          "skillSubdir": null,
+          "lockStatus": "unpinned_pending_stage3",
+          "purpose": "Anthropic 官方可编辑原生 .pptx 创建与版式设计"
+        }
+      ],
+      "hostOptionalSkills": [
+        {
+          "name": "codex-ppt",
+          "note": "宿主本地图片流 PPT 技能，与可编辑 pptx 互补"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# 严禁提交任何密钥、令牌、宿主本地配置或运行时收据
+.env
+.env.*
+*.env
+*secret*
+*token*
+*credential*
+*.pem
+*.key
+config.local.json
+*.bak
+*.bak.*
+*.journal.json
+*.receipt.json
+.paseo-runs/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+.DS_Store

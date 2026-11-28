@@ -1,0 +1,555 @@
+"""Public CLI contract tests. All writable homes and mock daemons are temporary."""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+NODE = shutil.which("node")
+REAL_CLI = Path(os.environ.get("PASEO_CLI_DIR", str(Path(shutil.which("paseo")).resolve().parents[1])))
+SECRET = "KIT_CANARY_API_KEY_DO_NOT_PRINT_123456789"
+PASSWORD = "$2b$12$" + "PasswordCanaryDoNotPrint".ljust(53, "x")
+FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
+              "after_profiles_write", "after_reload2", "after_skills_link")
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def tree_snapshot(root):
+    result = {}
+    for path in sorted(root.rglob("*")):
+        relative = str(path.relative_to(root))
+        mode = stat.S_IMODE(path.lstat().st_mode)
+        if path.is_symlink():
+            result[relative] = ("symlink", os.readlink(path), mode)
+        elif path.is_dir():
+            result[relative] = ("dir", mode)
+        else:
+            result[relative] = ("file", hashlib.sha256(path.read_bytes()).hexdigest(), mode,
+                                path.stat().st_mtime_ns)
+    return result
+
+
+class KitScriptsTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="paseo-kit-test-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.home = self.root / "operator"
+        self.paseo_home = self.root / "daemon"
+        self.bin = self.root / "bin"
+        for directory in (self.home, self.paseo_home, self.bin):
+            directory.mkdir()
+        self.config_path = self.paseo_home / "config.json"
+        self.old_profiles = [{"id": "legacy-" + str(i), "name": name, "provider": "codex",
+                              "model": "old-model", "options": {"local_note": i}}
+                             for i, name in enumerate(("Orchestrator", "Developer", "Fast-Worker",
+                                                       "Planner-GPT", "Researcher-Grok"))]
+        self.original = {"version": 1, "daemon": {"auth": {"password": PASSWORD},
+                          "mcp": {"injectIntoAgents": True}, "autoArchiveAfterMerge": True,
+                          "agentProfiles": copy.deepcopy(self.old_profiles)},
+                         "agents": {"providers": {
+                             "antigravity": {"extends": "acp", "label": "Antigravity", "command": ["agy", "acp"],
+                                             "env": {"API_KEY": SECRET, "ENDPOINT": "private-endpoint"}},
+                             "grok": {"extends": "acp", "label": "Grok", "command": ["grok", "agent", "stdio"], "env": {}},
+                             "codex": {"env": {"CODEX_TEST_KEY": SECRET}}}}}
+        write_json(self.config_path, self.original)
+        self.config_path.chmod(0o600)
+        self.templates = json.loads((ROOT / "config/agent-profiles.template.json").read_text())
+        self.capabilities = {"daemonReachable": True, "paseoVersion": "0.18.1", "daemonVersion": "0.18.1",
+                             "providers": []}
+        for provider in ("antigravity", "codex-worker", "antigravity-worker", "grok-worker"):
+            models = {}
+            for profile in self.templates:
+                if profile["provider"] == provider:
+                    model = models.setdefault(profile["model"], {"id": profile["model"], "thinkingOptions": []})
+                    option = {"id": profile["thinkingOptionId"]}
+                    if option not in model["thinkingOptions"]:
+                        model["thinkingOptions"].append(option)
+            modes = ["default", "plan", "auto"] if provider == "antigravity-worker" else ["full-access", "auto-review"]
+            self.capabilities["providers"].append({"provider": provider, "enabled": True, "status": "ready",
+                                                  "modes": [{"id": mode} for mode in modes],
+                                                  "models": list(models.values())})
+        self.catalog_path = self.root / "catalog.json"
+        write_json(self.catalog_path, self.capabilities)
+        self.probe_path = self.root / "probe.mjs"
+        self.probe_path.write_text("""
+import {readFileSync} from 'node:fs';
+const args = process.argv.slice(2);
+if (args.includes('--validate-config')) {
+  await import(process.env.KIT_REAL_PROBE);
+} else {
+  if (args[args.indexOf('--cwd')+1] !== process.env.KIT_EXPECT_CWD) process.exit(4);
+  let catalog = process.env.KIT_TEST_CATALOG;
+  if (process.env.KIT_TEST_INITIAL_CATALOG) {
+    const reloads = readFileSync(process.env.PASEO_HOME + '/reload-calls', 'utf8').trim().split(String.fromCharCode(10));
+    if (reloads.length === 1) catalog = process.env.KIT_TEST_INITIAL_CATALOG;
+  }
+  console.log(readFileSync(catalog, 'utf8'));
+}
+""", encoding="utf-8")
+        self.paseo_bin = self.bin / "paseo"
+        self.paseo_bin.write_text("#!/usr/bin/python3\n" + """
+import json, os, pathlib, sys
+args = sys.argv[1:]
+home = pathlib.Path(args[args.index('--home') + 1])
+assert home == pathlib.Path(os.environ['PASEO_HOME'])
+if args[0] == 'reload':
+    with open(home / 'reload-calls', 'a') as stream: stream.write('reload\\n')
+    print(json.dumps({'ok': True}))
+elif args[:2] == ['provider', 'models']:
+    catalog = json.loads(pathlib.Path(os.environ['KIT_TEST_CATALOG']).read_text())
+    provider = next(p for p in catalog['providers'] if p['provider'] == args[2])
+    models = [{'id': m['id'], 'thinkingOptionIds': [t['id'] for t in m['thinkingOptions']]}
+              for m in provider['models']]
+    if os.environ.get('KIT_CLI_MODEL_MISMATCH'): models = []
+    print(json.dumps(models))
+else: sys.exit(3)
+""", encoding="utf-8")
+        self.paseo_bin.chmod(0o755)
+        (self.bin / "node").symlink_to(NODE)
+        for name in ("agy", "codex", "grok"):
+            tool = self.bin / name
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+        self.env = dict(os.environ, HOME=str(self.home), PASEO_HOME=str(self.paseo_home),
+                        PATH=str(self.bin), PASEO_CLI_DIR=str(REAL_CLI),
+                        KIT_REAL_PROBE=str(SCRIPTS / "probe_capabilities.mjs"),
+                        KIT_TEST_CATALOG=str(self.catalog_path), KIT_EXPECT_CWD=str(self.root),
+                        PYTHONDONTWRITEBYTECODE="1")
+        # Other providers' real credentials are never consulted by the mocks.
+        self.env.pop("PASEO_HOST", None)
+        self.env.pop("PASEO_PASSWORD", None)
+
+    def run_script(self, name, *args, expected=0):
+        command = [sys.executable, "-B", str(SCRIPTS / name)]
+        if name != "rollback.py":
+            command += ["--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
+                        "--cwd", str(self.root)]
+        command += [str(arg) for arg in args]
+        command += ["--paseo-bin", str(self.paseo_bin), "--probe-script", str(self.probe_path), "--json"]
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
+        for canary in (SECRET, PASSWORD, "private-endpoint"):
+            self.assertNotIn(canary, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def install(self, *args, expected=0):
+        return self.run_script("install.py", "--packs", "core", "--disable-auto-archive", *args, expected=expected)
+
+    def config(self):
+        return json.loads(self.config_path.read_text())
+
+    def assert_original_owned(self):
+        self.assertEqual(self.config(), self.original)
+        for relative in (".codex/skills", ".gemini/config/skills", ".grok/skills"):
+            for name in ("paseo-orchestrate", "human-output-gate"):
+                self.assertFalse((self.home / relative / name).is_symlink())
+
+    def test_dry_run_has_no_file_changes(self):
+        before = tree_snapshot(self.root)
+        receipt = self.install("--dry-run", "--keep-existing-profiles")
+        self.assertTrue(receipt["dryRun"])
+        self.assertEqual(before, tree_snapshot(self.root))
+
+    def test_complete_install_permissions_profiles_environment_and_links(self):
+        receipt = self.install("--keep-existing-profiles")
+        self.assertTrue(receipt["ok"])
+        self.assertEqual(receipt["status"], "ready")
+        config = self.config()
+        self.assertEqual(config["daemon"]["agentProfiles"][:5], self.old_profiles)
+        profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"][5:]}
+        self.assertEqual(len(profiles), 9)
+        self.assertEqual(profiles["kit_fast_worker_hydrogen"]["modeId"], "default")
+        self.assertEqual(profiles["kit_planner_gemini"]["modeId"], "plan")
+        self.assertNotIn("modeId", profiles["kit_researcher_grok"])
+        self.assertFalse(config["daemon"]["autoArchiveAfterMerge"])
+        providers = config["agents"]["providers"]
+        self.assertEqual(providers["antigravity-worker"]["env"], providers["antigravity"]["env"])
+        self.assertEqual(providers["codex-worker"]["extends"], "codex")
+        self.assertNotIn("env", providers["codex-worker"])
+        self.assertNotIn("env", providers["grok-worker"])
+        for key in ("backup", "journal", "receipt"):
+            self.assertEqual(stat.S_IMODE(Path(receipt[key]).stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.paseo_home / "kit-receipts").stat().st_mode), 0o700)
+        self.assertEqual((self.paseo_home / "reload-calls").read_text().splitlines(), ["reload", "reload"])
+        for relative in (".codex/skills", ".gemini/config/skills", ".grok/skills"):
+            for skill in ("paseo-orchestrate", "human-output-gate"):
+                path = self.home / relative / skill
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(path.resolve(), ROOT / "skills" / skill)
+        for canary in (SECRET, PASSWORD, "private-endpoint"):
+            self.assertNotIn(canary, Path(receipt["receipt"]).read_text())
+
+    def test_host_entity_and_external_symlink_preserved_by_install_and_rollback(self):
+        skill_root = self.home / ".codex/skills"
+        skill_root.mkdir(parents=True)
+        for name in ("paseo-orchestrate", "frontend-design", "deep-learning-training", "cityu-hpc", "eehpc", "codex-ppt"):
+            directory = skill_root / name
+            directory.mkdir()
+            (directory / "SKILL.md").write_text("host content " + name)
+        external = self.root / "external"
+        external.mkdir()
+        (external / "SKILL.md").write_text("external content")
+        (skill_root / "human-output-gate").symlink_to(external)
+        before = tree_snapshot(skill_root)
+        receipt = self.install()
+        self.assertEqual(before, tree_snapshot(skill_root))
+        states = {s["skill"]: s["status"] for s in receipt["skills"] if s["cli"] == "codex"}
+        self.assertEqual(states["paseo-orchestrate"], "preserved_host_dir")
+        self.assertEqual(states["human-output-gate"], "preserved_external_symlink")
+        self.run_script("rollback.py", receipt["journal"])
+        self.assertEqual(before, tree_snapshot(skill_root))
+
+    def test_owned_rollback_preserves_unrelated_edits_and_user_profile(self):
+        receipt = self.install()
+        config = self.config()
+        user_profile = {"id": "custom-profile", "name": "User Custom", "provider": "codex"}
+        config["daemon"]["agentProfiles"].append(user_profile)
+        config["plugins"] = {"user-added": {"source": "directory", "path": "/tmp/user-plugin", "enabled": True}}
+        config["agents"]["providers"]["user-worker"] = {"extends": "codex", "label": "User Worker"}
+        config["daemon"]["mcp"]["enabled"] = True
+        write_json(self.config_path, config)
+        self.run_script("rollback.py", receipt["journal"])
+        actual = self.config()
+        expected = copy.deepcopy(self.original)
+        expected["daemon"]["agentProfiles"].append(user_profile)
+        expected["plugins"] = config["plugins"]
+        expected["agents"]["providers"]["user-worker"] = {"extends": "codex", "label": "User Worker"}
+        expected["daemon"]["mcp"]["enabled"] = True
+        self.assertEqual(actual, expected)
+        self.assertEqual(json.loads(Path(receipt["journal"]).read_text())["status"], "rolled_back")
+        for relative in (".codex", ".gemini", ".grok"):
+            self.assertFalse((self.home / relative).exists())
+
+    def test_every_failure_stage_automatically_rolls_back(self):
+        for step in FAIL_STEPS:
+            with self.subTest(step=step):
+                receipt = self.install("--simulate-fail-at", step, expected=1)
+                self.assertEqual(receipt["error"], "SIMULATED_" + step.upper())
+                self.assertTrue(receipt["rollback"]["ok"])
+                self.assert_original_owned()
+                self.assertNotIn(SECRET, Path(receipt["receipt"]).read_text())
+
+    def test_no_auto_rollback_leaves_journal_for_explicit_rollback(self):
+        receipt = self.install("--simulate-fail-at", "after_skills_link", "--no-auto-rollback", expected=1)
+        self.assertNotIn("rollback", receipt)
+        self.assertIn("codex-worker", self.config()["agents"]["providers"])
+        self.run_script("rollback.py", receipt["journal"], "--no-reload")
+        self.assert_original_owned()
+        again = self.run_script("rollback.py", receipt["journal"], "--no-reload")
+        self.assertEqual(again["status"], "rolled_back")
+
+    def test_unlocked_external_skills_rejected_before_any_write(self):
+        before = tree_snapshot(self.root)
+        receipt = self.install("--install-external-skills", expected=1)
+        self.assertEqual(receipt["error"], "EXTERNAL_SKILL_NOT_LOCKED")
+        self.assertEqual(before, tree_snapshot(self.root))
+
+    def test_replace_legacy_profiles_restores_original_order_and_keeps_custom(self):
+        custom = {"id": "mine", "name": "Different Role", "provider": "codex"}
+        self.original["daemon"]["agentProfiles"].insert(2, custom)
+        write_json(self.config_path, self.original)
+        receipt = self.install("--replace-legacy-profiles")
+        profiles = self.config()["daemon"]["agentProfiles"]
+        self.assertEqual(len(profiles), 10)
+        self.assertEqual(profiles[0], custom)
+        self.assertFalse(any(p["id"].startswith("legacy-") for p in profiles))
+        self.run_script("rollback.py", receipt["journal"])
+        self.assert_original_owned()
+
+    def test_repeated_install_is_idempotent_and_second_rollback_restores_first(self):
+        first = self.install()
+        config = self.config()
+        links = tree_snapshot(self.home)
+        second = self.install()
+        self.assertEqual(self.config(), config)
+        self.assertEqual(tree_snapshot(self.home), links)
+        self.run_script("rollback.py", second["journal"])
+        self.assertEqual(self.config(), config)
+        self.assertEqual(tree_snapshot(self.home), links)
+        self.run_script("rollback.py", first["journal"])
+        self.assert_original_owned()
+
+    def test_verify_normal_and_missing_agy_are_readonly_and_redacted(self):
+        installed = self.install()
+        self.assertEqual(installed["status"], "ready")
+        self.assertTrue(all(p["status"] == "enabled" and p["reasons"] == [] for p in installed["profiles"]))
+        for missing in (False, True):
+            with self.subTest(missing_agy=missing):
+                if missing:
+                    (self.bin / "agy").unlink()
+                before = tree_snapshot(self.root)
+                receipt = self.run_script("verify_setup.py", expected=1 if missing else 0)
+                self.assertEqual(receipt["ok"], not missing)
+                self.assertEqual(receipt["status"], "CORE_NOT_READY" if missing else "ready")
+                self.assertEqual(len(receipt["kitProfiles"]), 9)
+                self.assertTrue(all(p["status"] == "enabled" and p["reasons"] == [] for p in receipt["kitProfiles"]))
+                self.assertEqual(len(receipt["legacyProfiles"]), 5)
+                planner = next(p for p in receipt["kitProfiles"] if p["id"] == "kit_planner_gpt")
+                self.assertEqual(planner["options"]["sandbox_mode"], "read-only")
+                self.assertFalse(planner["options"]["multi_agent_v2"])
+                self.assertEqual(before, tree_snapshot(self.root))
+                item = receipt["skillDirectories"]["codex"]
+                self.assertEqual(item["discovery"], "directory_readable_discovery_unverified")
+
+    def test_empty_modes_omit_mode_and_offline_or_missing_model_is_pending(self):
+        for provider in self.capabilities["providers"]:
+            if provider["provider"] == "antigravity-worker":
+                provider["modes"] = []
+            if provider["provider"] == "grok-worker":
+                provider["status"] = "unavailable"
+                provider["models"] = []
+        write_json(self.catalog_path, self.capabilities)
+        receipt = self.install()
+        self.assertEqual(receipt["status"], "pending_enable")
+        profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"]}
+        for name in ("kit_fast_worker_hydrogen", "kit_planner_gemini", "kit_researcher_grok"):
+            self.assertNotIn("modeId", profiles[name])
+            self.assertEqual(next(p for p in receipt["profiles"] if p["id"] == name)["status"], "pending_enable")
+            if name != "kit_researcher_grok":
+                self.assertIn("mode_unverified", next(p for p in receipt["profiles"] if p["id"] == name)["reasons"])
+
+    def test_verify_rejects_profile_security_drift(self):
+        self.install()
+        baseline = self.config()
+        missing = object()
+        cases = [(p["id"], ("provider",), "codex", "provider_mismatch") for p in self.templates]
+        for profile_id in ("kit_fast_worker_hydrogen", "kit_planner_gemini", "kit_researcher_grok"):
+            cases.extend((profile_id, ("options", "auto_accept"), value, "auto_accept_not_false")
+                         for value in (True, 0, missing))
+        for profile_id in ("kit_developer_sol61", "kit_validator_sol61", "kit_planner_gpt", "kit_specialist_astra"):
+            cases.extend((profile_id, ("options", "features", "multi_agent_v2"), value, "multi_agent_v2_not_false")
+                         for value in (True, 0, missing))
+        for profile_id in ("kit_planner_gpt", "kit_validator_sol61"):
+            cases.extend((profile_id, ("options", "sandbox_mode"), value, "sandbox_mode_mismatch")
+                         for value in ("danger-full-access", missing))
+        for profile_id, keys, value, reason in cases:
+            with self.subTest(profile=profile_id, field=keys, value="missing" if value is missing else value):
+                config = copy.deepcopy(baseline)
+                profile = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == profile_id)
+                target = profile
+                for key in keys[:-1]:
+                    target = target[key]
+                if value is missing:
+                    target.pop(keys[-1])
+                else:
+                    target[keys[-1]] = value
+                write_json(self.config_path, config)
+                before = tree_snapshot(self.root)
+                receipt = self.run_script("verify_setup.py", expected=1)
+                self.assertTrue(receipt["schema"]["ok"])
+                self.assertFalse(receipt["ok"])
+                self.assertIn("PROFILE_SECURITY_DRIFT:" + profile_id + ":" + reason, receipt["errors"])
+                self.assertEqual(before, tree_snapshot(self.root))
+
+    def test_verify_rejects_acp_full_access_even_when_advertised(self):
+        self.install()
+        baseline = self.config()
+        provider = next(p for p in self.capabilities["providers"] if p["provider"] == "antigravity-worker")
+        provider["modes"].append({"id": "full-access"})
+        write_json(self.catalog_path, self.capabilities)
+        for profile_id in ("kit_fast_worker_hydrogen", "kit_planner_gemini"):
+            with self.subTest(profile=profile_id):
+                config = copy.deepcopy(baseline)
+                profile = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == profile_id)
+                profile["modeId"] = "full-access"
+                write_json(self.config_path, config)
+                receipt = self.run_script("verify_setup.py", expected=1)
+                self.assertTrue(receipt["schema"]["ok"])
+                self.assertIn("PROFILE_SECURITY_DRIFT:" + profile_id + ":full_access_mode", receipt["errors"])
+
+    def test_final_install_receipt_clears_transient_probe_errors(self):
+        initial = copy.deepcopy(self.capabilities)
+        for provider in initial["providers"]:
+            provider.update(status="loading", models=[], error="COLD_CACHE")
+        initial_path = self.root / "initial-catalog.json"
+        write_json(initial_path, initial)
+        self.env["KIT_TEST_INITIAL_CATALOG"] = str(initial_path)
+        receipt = self.install()
+        self.assertEqual(receipt["status"], "ready")
+        self.assertTrue(all(p["status"] == "enabled" and p["reasons"] == [] for p in receipt["profiles"]))
+
+    def test_nonempty_modes_without_required_modes_stay_pending(self):
+        for provider in self.capabilities["providers"]:
+            if provider["provider"] != "grok-worker":
+                provider["modes"] = [{"id": "unsupported"}]
+        write_json(self.catalog_path, self.capabilities)
+        receipt = self.install()
+        self.assertEqual(receipt["status"], "pending_enable")
+        profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"]}
+        verified = self.run_script("verify_setup.py", expected=1)
+        self.assertFalse(verified["ok"])
+        self.assertIn("PROFILES_PENDING_ENABLE", verified["errors"])
+        for summaries in (receipt["profiles"], verified["kitProfiles"]):
+            for summary in summaries:
+                if summary["provider"] != "grok-worker":
+                    self.assertEqual(summary["status"], "pending_enable")
+                    self.assertIn("mode_unverified", summary["reasons"])
+                    self.assertNotIn("modeId", profiles[summary["id"]])
+                else:
+                    self.assertEqual(summary["status"], "enabled")
+                    self.assertNotIn("mode_unverified", summary["reasons"])
+
+    def test_verify_rejects_advertised_modes_outside_profile_requirements(self):
+        self.install()
+        config = self.config()
+        for provider in self.capabilities["providers"]:
+            provider["modes"].append({"id": "unsupported"})
+        write_json(self.catalog_path, self.capabilities)
+        for profile in config["daemon"]["agentProfiles"]:
+            if profile["id"].startswith("kit_"):
+                profile["modeId"] = "unsupported"
+        write_json(self.config_path, config)
+        receipt = self.run_script("verify_setup.py", expected=1)
+        self.assertFalse(receipt["ok"])
+        self.assertIn("PROFILES_PENDING_ENABLE", receipt["errors"])
+        for summary in receipt["kitProfiles"]:
+            if summary["id"] == "kit_researcher_grok":
+                self.assertEqual(summary["status"], "enabled")
+                self.assertNotIn("mode_unverified", summary["reasons"])
+            else:
+                self.assertEqual(summary["status"], "pending_enable")
+                self.assertIn("mode_unverified", summary["reasons"])
+
+    def test_removed_modes_remain_unverified_after_catalog_recovers(self):
+        initial = copy.deepcopy(self.capabilities)
+        for provider in initial["providers"]:
+            if provider["provider"] in ("codex-worker", "antigravity-worker"):
+                provider.update(status="loading", modes=[])
+        initial_path = self.root / "initial-catalog.json"
+        write_json(initial_path, initial)
+        self.env["KIT_TEST_INITIAL_CATALOG"] = str(initial_path)
+        receipt = self.install()
+        self.assertEqual(receipt["status"], "pending_enable")
+        for summary in receipt["profiles"]:
+            if summary["provider"] in ("codex-worker", "antigravity-worker"):
+                self.assertEqual(summary["status"], "pending_enable")
+                self.assertEqual(summary["reasons"], ["mode_unverified"])
+            else:
+                self.assertEqual(summary["status"], "enabled")
+
+    def test_cli_model_mismatch_marks_profiles_pending(self):
+        self.env["KIT_CLI_MODEL_MISMATCH"] = "1"
+        receipt = self.install()
+        workers = [p for p in receipt["profiles"] if p["provider"].endswith("-worker")]
+        self.assertTrue(all(p["status"] == "pending_enable" for p in workers))
+
+    def test_existing_worker_and_kit_profile_are_restored(self):
+        self.original["agents"]["providers"]["codex-worker"] = {"extends": "codex", "label": "Existing Worker"}
+        previous = copy.deepcopy(self.templates[2])
+        previous["name"] = "Existing Kit Developer"
+        self.original["daemon"]["agentProfiles"].insert(1, previous)
+        write_json(self.config_path, self.original)
+        receipt = self.install()
+        self.run_script("rollback.py", receipt["journal"])
+        self.assert_original_owned()
+
+    def test_no_auto_archive_flag_keeps_original_value(self):
+        receipt = self.run_script("install.py")
+        self.assertTrue(self.config()["daemon"]["autoArchiveAfterMerge"])
+        self.run_script("rollback.py", receipt["journal"])
+        self.assert_original_owned()
+
+    def test_absent_containers_and_auto_archive_restore_cleanly(self):
+        self.original = {"version": 1}
+        write_json(self.config_path, self.original)
+        receipt = self.install()
+        self.run_script("rollback.py", receipt["journal"])
+        self.assert_original_owned()
+
+    def test_rollback_never_deletes_entity_replacing_owned_link(self):
+        receipt = self.install()
+        path = self.home / ".codex/skills/paseo-orchestrate"
+        path.unlink()
+        path.mkdir()
+        (path / "important").write_text("operator data")
+        result = self.run_script("rollback.py", receipt["journal"], expected=1)
+        self.assertEqual(result["error"], "ROLLBACK_LINK_CONFLICT")
+        self.assertEqual((path / "important").read_text(), "operator data")
+
+    def test_real_schema_valid_and_invalid_and_sensitive_error_redaction(self):
+        for data, expected in ((self.original, True), ({"daemon": {"autoArchiveAfterMerge": "wrong"}}, False),
+                               ({"daemon": {"auth": {"password": SECRET}}}, False),
+                               ({"agents": {"providers": {"bad-worker": {"extends": SECRET}}}}, False)):
+            with self.subTest(valid=expected):
+                candidate = self.root / "schema-candidate.json"
+                write_json(candidate, data)
+                result = subprocess.run([NODE, str(SCRIPTS / "probe_capabilities.mjs"),
+                                         "--validate-config", str(candidate)], env=self.env,
+                                        capture_output=True, text=True, timeout=30)
+                receipt = json.loads(result.stdout)
+                self.assertEqual(receipt["ok"], expected)
+                self.assertEqual(result.returncode, 0 if expected else 1)
+                self.assertEqual(receipt["paseoVersion"], "0.18.1")
+                self.assertNotIn(SECRET, result.stdout + result.stderr)
+                self.assertNotIn(PASSWORD, result.stdout + result.stderr)
+                self.assertEqual(bool(receipt["errors"]), not expected)
+
+    def test_real_probe_offline_readonly_creates_nothing(self):
+        before = tree_snapshot(self.root)
+        result = subprocess.run([NODE, str(SCRIPTS / "probe_capabilities.mjs"),
+                                 "--home", str(self.paseo_home), "--cwd", str(self.root),
+                                 "--timeout", "200", "--read-only"], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        receipt = json.loads(result.stdout)
+        self.assertFalse(receipt["daemonReachable"])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(tree_snapshot(self.root), before)
+
+    def test_real_probe_refreshes_cold_snapshot_and_closes_on_provider_error(self):
+        cli = self.root / "cli-fixture"
+        (cli / "dist/utils").mkdir(parents=True)
+        (cli / "node_modules").symlink_to(REAL_CLI / "node_modules")
+        write_json(cli / "package.json", {"name": "@getpaseo/cli", "version": "0.18.1", "type": "module"})
+        (cli / "dist/utils/client.js").write_text("""
+import {writeFileSync} from 'node:fs';
+const check = options => {if(options.cwd !== process.env.KIT_EXPECT_CWD) throw Error('CWD_MISSING');};
+export async function connectToDaemon(options) {
+  if(options.target.home !== process.env.PASEO_HOME) throw Error('HOME_MISSING');
+  let snapshotCalls = 0;
+  let modesLoaded = false;
+  return {
+    async getProvidersSnapshot(options) {
+      check(options); snapshotCalls++;
+      const ready = snapshotCalls > 1 && modesLoaded;
+      return {entries:[{provider:'good',enabled:ready,status:ready?'ready':'loading'},
+                       {provider:'bad',enabled:false,status:ready?'unavailable':'loading'}]};
+    },
+    async listProviderModels(provider, options) {check(options); if(provider==='bad') throw Error(process.env.KIT_CANARY); return {models:[{id:'model',thinkingOptions:[{id:'high'}]}]};},
+    async listProviderModes(provider, options) {check(options); modesLoaded=true; return {modes:[{id:'default'}]};},
+    getLastServerInfoMessage() {return {version:'0.18.1'};},
+    async close() {writeFileSync(process.env.KIT_CLOSED, JSON.stringify({snapshotCalls,modesLoaded}));}
+  };
+}
+""")
+        closed = self.root / "closed"
+        env = dict(self.env, PASEO_CLI_DIR=str(cli), KIT_CLOSED=str(closed), KIT_CANARY=SECRET)
+        result = subprocess.run([NODE, str(SCRIPTS / "probe_capabilities.mjs"), "--home", str(self.paseo_home),
+                                 "--cwd", str(self.root)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertTrue(receipt["daemonReachable"])
+        self.assertEqual(receipt["providers"][0]["status"], "ready")
+        self.assertTrue(receipt["providers"][0]["enabled"])
+        self.assertEqual(receipt["providers"][0]["modes"], [{"id": "default"}])
+        self.assertEqual(receipt["providers"][1]["error"], "PROVIDER_QUERY_FAILED")
+        self.assertEqual(receipt["providers"][1]["status"], "unavailable")
+        self.assertFalse(receipt["providers"][1]["enabled"])
+        self.assertEqual(json.loads(closed.read_text()), {"snapshotCalls": 2, "modesLoaded": True})
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

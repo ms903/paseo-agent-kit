@@ -1,0 +1,13 @@
+{
+  "taskSlug": "YYYYMMDD-example-task",
+  "tier": "Standard",
+  "packs": ["core"],
+  "primaryWorkspaceId": "wks_xxx",
+  "approvedPlanRev": "rev-1",
+  "status": "planning",
+  "branches": [],
+  "tasks": [],
+  "activeAgents": [],
+  "heartbeats": [],
+  "evidenceDir": "evidence/"
+}

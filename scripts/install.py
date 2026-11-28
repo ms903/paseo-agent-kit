@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Install the selected kit packs with private journals and owned-item rollback."""
+import argparse
+import copy
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json, probe,
+                      read_json, reload_daemon, rollback_from_journal, snapshot,
+                      validated_write)
+
+SKILL_ROOTS = {"codex": ".codex/skills", "antigravity": ".gemini/config/skills",
+               "grok": ".grok/skills"}
+ACP_MODE_PRIORITIES = {"kit_fast_worker_hydrogen": ["default", "auto", "accept-edits"],
+                       "kit_planner_gemini": ["plan", "default", "auto"]}
+FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
+              "after_profiles_write", "after_reload2", "after_skills_link")
+
+
+def selected_packs(csv):
+    lock = read_json(ROOT / "kit.lock.json")
+    names = list(dict.fromkeys(part.strip() for part in csv.split(",") if part.strip()))
+    if not names or any(name not in lock["packs"] for name in names):
+        raise KitError("INVALID_PACKS")
+    return names, [lock["packs"][name] for name in names]
+
+
+def locked_external(packs, enabled):
+    if not enabled:
+        return []
+    skills = [skill for pack in packs for skill in pack["externalSkills"]]
+    for skill in skills:
+        commit, subdir = skill.get("pinnedCommit"), skill.get("skillSubdir")
+        if (not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit)
+                or not isinstance(subdir, str) or not subdir.strip()
+                or Path(subdir).is_absolute() or ".." in Path(subdir).parts
+                or skill.get("lockStatus") == "unpinned_pending_stage3"):
+            raise KitError("EXTERNAL_SKILL_NOT_LOCKED")
+    return skills
+
+
+def link_plan(home, skills):
+    plan = []
+    for cli, relative in SKILL_ROOTS.items():
+        for name, source in skills.items():
+            target = home / relative / name
+            previous = {"kind": "absent"}
+            status = "linked"
+            if target.is_symlink():
+                previous = {"kind": "symlink", "target": os.readlink(target)}
+                if not target.resolve().is_relative_to(ROOT):
+                    status = "preserved_external_symlink"
+            elif target.exists():
+                status = "preserved_host_dir" if target.is_dir() else "preserved_host_file"
+            plan.append({"cli": cli, "skill": name, "path": str(target), "target": str(source),
+                         "previous": previous, "status": status})
+    return plan
+
+
+def provider_catalog(capabilities):
+    return {item["provider"]: item for item in capabilities.get("providers", [])}
+
+
+def thinking_ids(model):
+    if "thinkingOptionIds" in model:
+        return model["thinkingOptionIds"]
+    values = model.get("thinkingOptions", [])
+    if isinstance(values, str):
+        return [part.strip() for part in values.split(",")]
+    return [item["id"] if isinstance(item, dict) else item for item in values]
+
+
+def profile_readiness(profile, capabilities, cli_models=None, template=None):
+    catalog = provider_catalog(capabilities)
+    provider = catalog.get(profile["provider"], {})
+    reasons = []
+    if (not capabilities.get("daemonReachable") or not provider.get("enabled")
+            or provider.get("status") not in ("ready", "available") or provider.get("error")):
+        reasons.append("provider_unavailable")
+    model = next((item for item in provider.get("models", []) if item["id"] == profile.get("model")), None)
+    if model is None:
+        reasons.append("model_unverified")
+    elif profile.get("thinkingOptionId") not in thinking_ids(model):
+        reasons.append("thinking_unverified")
+    modes = [mode["id"] for mode in provider.get("modes", [])]
+    mode = profile.get("modeId")
+    if template and template.get("modeId"):
+        mode_unverified = mode != template["modeId"] or mode not in modes
+    elif profile["id"] in ACP_MODE_PRIORITIES:
+        mode_unverified = (not mode or mode == "full-access"
+                           or mode not in ACP_MODE_PRIORITIES[profile["id"]] or mode not in modes)
+    else:
+        mode_unverified = bool(mode) and mode not in modes
+    if mode_unverified:
+        reasons.append("mode_unverified")
+    if cli_models is not None and profile["provider"] in cli_models:
+        measured = cli_models[profile["provider"]]
+        match = next((m for m in measured if m["id"] == profile.get("model")), None)
+        if match is None or profile.get("thinkingOptionId") not in thinking_ids(match):
+            reasons.append("cli_catalog_unverified")
+    return {"id": profile["id"], "provider": profile["provider"],
+            "status": "pending_enable" if reasons else "enabled", "reasons": reasons}
+
+
+def measured_profiles(templates, capabilities, cli_models):
+    profiles = copy.deepcopy(templates)
+    catalog = provider_catalog(capabilities)
+    for profile in profiles:
+        modes = [item["id"] for item in catalog.get(profile["provider"], {}).get("modes", [])]
+        priorities = ACP_MODE_PRIORITIES.get(profile["id"])
+        if priorities:
+            chosen = next((mode for mode in priorities if mode in modes), None)
+            if chosen:
+                profile["modeId"] = chosen
+            else:
+                profile.pop("modeId", None)
+        elif profile.get("modeId") not in modes:
+            profile.pop("modeId", None)
+        if profile["id"] == "kit_researcher_grok":
+            profile.pop("modeId", None)
+    summaries = [profile_readiness(p, capabilities, cli_models, template=template)
+                 for p, template in zip(profiles, templates)]
+    return profiles, summaries
+
+
+def make_parents(directory, journal, journal_path):
+    missing = []
+    while not directory.exists():
+        missing.append(directory)
+        directory = directory.parent
+    for path in reversed(missing):
+        journal["createdParents"].append(str(path))
+        private_json(journal_path, journal)
+        path.mkdir()
+
+
+def download_external(skills, destination):
+    """Materialize locked sources inside this transaction's private receipt area."""
+    result = {}
+    for skill in skills:
+        checkout = destination / skill["name"]
+        checkout.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for arguments in (["git", "clone", "--no-checkout", "--", skill["repo"], str(checkout)],
+                          ["git", "-C", str(checkout), "checkout", "--detach", skill["pinnedCommit"]]):
+            try:
+                completed = subprocess.run(arguments, capture_output=True, timeout=180)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise KitError("EXTERNAL_FETCH_UNAVAILABLE") from error
+            if completed.returncode:
+                raise KitError("EXTERNAL_FETCH_FAILED")
+        source = (checkout / skill["skillSubdir"]).resolve()
+        if not source.is_relative_to(checkout.resolve()) or not (source / "SKILL.md").is_file():
+            raise KitError("EXTERNAL_SKILL_SUBDIR_INVALID")
+        result[skill["name"]] = source
+    return result
+
+
+def install(args):
+    names, packs = selected_packs(args.packs)
+    external = locked_external(packs, args.install_external_skills)  # Before any writes.
+    home, home_dir = Path(args.paseo_home).expanduser().resolve(), Path(args.home_dir).expanduser().resolve()
+    config_path = home / "config.json"
+    config = read_json(config_path) if config_path.exists() else {}
+    workers = read_json(ROOT / "config/worker-providers.template.json")
+    templates = read_json(ROOT / "config/agent-profiles.template.json")
+    local = list(dict.fromkeys(skill for pack in packs for skill in pack["localSkills"]))
+    skills = {name: ROOT / "skills" / name for name in local}
+    if any(not (source / "SKILL.md").is_file() for source in skills.values()):
+        raise KitError("LOCAL_SKILL_MISSING")
+    links = link_plan(home_dir, skills)
+    core_ready = shutil.which("agy") is not None
+    receipt = {"ok": True, "status": "ready" if core_ready else "CORE_NOT_READY",
+               "paseoHome": str(home), "packs": names, "coreReady": core_ready,
+               "injectIntoAgents": config.get("daemon", {}).get("mcp", {}).get("injectIntoAgents"),
+               "providers": list(workers), "profiles": [{"id": p["id"], "status": "pending_probe"} for p in templates],
+               "skills": [{k: item[k] for k in ("cli", "skill", "path", "status")} for item in links]}
+    if args.dry_run:
+        receipt.update(dryRun=True, externalSkills=[item["name"] for item in external],
+                       replaceLegacyProfiles=args.replace_legacy_profiles,
+                       disableAutoArchive=args.disable_auto_archive)
+        return receipt
+
+    old_providers = config.get("agents", {}).get("providers", {})
+    for worker, parent in (("antigravity-worker", "antigravity"), ("grok-worker", "grok")):
+        environment = old_providers.get(parent, {}).get("env")
+        if environment:
+            workers[worker]["env"] = copy.deepcopy(environment)
+    old_profiles = config.get("daemon", {}).get("agentProfiles", [])
+    ids = {p["id"] for p in templates}
+    legacy_names = {p["name"] for p in templates}
+    if args.replace_legacy_profiles:
+        ids.update(p["id"] for p in old_profiles if p.get("name") in legacy_names)
+    absent_containers = []
+    for parts in (("agents",), ("agents", "providers"), ("daemon",)):
+        node = config
+        for part in parts:
+            if part not in node:
+                absent_containers.append(list(parts))
+                break
+            node = node[part]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    directory = home / "kit-receipts"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    journal_path = directory / (stamp + ".journal.json")
+    backup = directory / (stamp + ".config.bak.json")
+    receipt_path = directory / (stamp + ".receipt.json")
+    private_json(backup, config)
+    journal = {"format": 1, "status": "prepared", "paseoHome": str(home),
+               "paseoBin": args.paseo_bin, "probeScript": str(Path(args.probe_script).resolve()),
+               "backup": str(backup), "owned": {
+                   "providers": {key: snapshot(old_providers, key) for key in workers},
+                   "autoArchive": snapshot(config.get("daemon", {}), "autoArchiveAfterMerge")
+                   if args.disable_auto_archive else None,
+                   "profiles": {"present": "agentProfiles" in config.get("daemon", {}), "ids": sorted(ids),
+                                "original": [{"index": i, "value": copy.deepcopy(p)}
+                                             for i, p in enumerate(old_profiles) if p["id"] in ids]},
+                   "absentContainers": absent_containers}, "links": links, "createdParents": []}
+    private_json(journal_path, journal)
+    receipt.update(journal=str(journal_path), receipt=str(receipt_path), backup=str(backup))
+
+    def stage(name, **updates):
+        journal.update(status=name, **updates)
+        private_json(journal_path, journal)
+
+    def fail_at(name):
+        if args.simulate_fail_at == name:
+            raise KitError("SIMULATED_" + name.upper())
+
+    try:
+        fail_at("after_backup")
+        stage("writing_providers", providers_started=True)
+        config.setdefault("agents", {}).setdefault("providers", {}).update(workers)
+        validated_write(config_path, config, args.probe_script)
+        fail_at("after_providers_write")
+        stage("reloading_providers")
+        reload_daemon(home, args.paseo_bin)
+        fail_at("after_reload1")
+        stage("probing")
+        capabilities = probe(home, args.cwd, args.probe_script)
+        cli_models = {}
+        for provider in workers:
+            try:
+                result = command_json([args.paseo_bin, "provider", "models", provider, "--thinking",
+                                       "--json", "--home", home], "MODEL_CATALOG")
+                cli_models[provider] = result
+            except KitError:
+                cli_models[provider] = []
+        profiles, summaries = measured_profiles(templates, capabilities, cli_models)
+        receipt["profiles"] = summaries
+        receipt["paseoVersion"] = capabilities.get("paseoVersion")
+        fail_at("after_probe")
+        stage("writing_profiles", profiles_started=True)
+        # Read current config again so unrelated edits during daemon probing survive.
+        config = read_json(config_path)
+        daemon = config.setdefault("daemon", {})
+        replacement = {p["id"]: p for p in profiles}
+        merged = []
+        for profile in daemon.get("agentProfiles", []):
+            if profile["id"] in replacement:
+                merged.append(replacement.pop(profile["id"]))
+            elif profile["id"] not in ids:
+                merged.append(profile)
+        merged.extend(replacement.values())
+        daemon["agentProfiles"] = merged
+        if args.disable_auto_archive:
+            daemon["autoArchiveAfterMerge"] = False
+        validated_write(config_path, config, args.probe_script)
+        fail_at("after_profiles_write")
+        stage("reloading_profiles")
+        reload_daemon(home, args.paseo_bin)
+        fail_at("after_reload2")
+        stage("verifying")
+        actual = read_json(config_path)
+        actual_profiles = {p["id"]: p for p in actual.get("daemon", {}).get("agentProfiles", [])}
+        if (any(actual.get("agents", {}).get("providers", {}).get(key) != value for key, value in workers.items())
+                or any(actual_profiles.get(p["id"]) != p for p in profiles)
+                or (args.disable_auto_archive and actual.get("daemon", {}).get("autoArchiveAfterMerge") is not False)):
+            raise KitError("INSTALL_READBACK_MISMATCH")
+        effective = probe(home, args.cwd, args.probe_script)
+        receipt["profiles"] = [profile_readiness(p, effective, cli_models, template=template)
+                               for p, template in zip(profiles, templates)]
+        receipt["daemonReachable"] = effective.get("daemonReachable", False)
+        if external:
+            stage("fetching_external_skills")
+            sources = download_external(external, directory / (stamp + ".external"))
+            journal["links"].extend(link_plan(home_dir, sources))
+        stage("linking_skills")
+        for item in journal["links"]:
+            if item["status"] != "linked":
+                continue
+            path = Path(item["path"])
+            make_parents(path.parent, journal, journal_path)
+            item["started"] = True
+            private_json(journal_path, journal)
+            if path.is_symlink():
+                path.unlink()
+            path.symlink_to(item["target"], target_is_directory=True)
+        fail_at("after_skills_link")
+        receipt["skills"] = [{key: item[key] for key in ("cli", "skill", "path", "status")}
+                              for item in journal["links"]]
+        if core_ready and any(p["status"] == "pending_enable" for p in receipt["profiles"]):
+            receipt["status"] = "pending_enable"
+        stage("installed")
+        private_json(receipt_path, receipt)
+        return receipt
+    except (KitError, OSError, ValueError, KeyError, TypeError) as error:
+        receipt.update(ok=False, status="install_failed",
+                       error=str(error) if isinstance(error, KitError) else type(error).__name__)
+        stage("failed", error=receipt["error"])
+        if not args.no_auto_rollback:
+            try:
+                receipt["rollback"] = rollback_from_journal(journal_path)
+            except KitError as rollback_error:
+                receipt["rollback"] = {"ok": False, "error": str(rollback_error)}
+        private_json(receipt_path, receipt)
+        return receipt
+
+
+def parser():
+    result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument("--packs", default="core")
+    profiles = result.add_mutually_exclusive_group()
+    profiles.add_argument("--keep-existing-profiles", action="store_true", default=True)
+    profiles.add_argument("--replace-legacy-profiles", action="store_true")
+    result.add_argument("--disable-auto-archive", action="store_true")
+    result.add_argument("--install-external-skills", action="store_true")
+    result.add_argument("--paseo-home", default=os.environ.get("PASEO_HOME", str(Path.home() / ".paseo")))
+    result.add_argument("--home-dir", default=str(Path.home()))
+    result.add_argument("--cwd", default=str(ROOT))
+    result.add_argument("--paseo-bin", default="paseo")
+    result.add_argument("--probe-script", default=str(DEFAULT_PROBE))
+    result.add_argument("--dry-run", action="store_true")
+    result.add_argument("--simulate-fail-at", choices=FAIL_STEPS)
+    result.add_argument("--no-auto-rollback", action="store_true")
+    result.add_argument("--json", action="store_true")
+    return result
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        receipt = install(args)
+    except (KitError, OSError, ValueError, KeyError, TypeError) as error:
+        receipt = {"ok": False, "status": "preflight_failed",
+                   "error": str(error) if isinstance(error, KitError) else type(error).__name__}
+    print(json.dumps(receipt, ensure_ascii=False, indent=None if args.json else 2))
+    return 0 if receipt["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
