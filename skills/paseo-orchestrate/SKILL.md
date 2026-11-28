@@ -39,6 +39,7 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
    - `settings.systemPrompt`: `<profile.systemPrompt>`
 3. **通用 ACP 双保险**：Paseo 0.18.1 通用 ACP（`antigravity-worker` / `grok-worker`）不转发 `systemPrompt`，派发时**必须将角色边界、可写范围、停止条件与回报格式直接内联进 `initialPrompt`**，并引用 `approved_plan_rev` 与绝对路径。
 4. 并发上限：同时活跃写者/调研 Worker 控制在 3–5 以内；所有跨模型/跨 worktree 并行统一由主控派发，禁止 Worker 二级调用 `create_agent`。
+5. **Codex Worktree 提交提示**：Codex `workspace-write` 沙箱将位于主仓 `.git/worktrees/<slug>` 的元数据目录挂载为只读；在 `auto-review` 模式下派发 worktree 内的写代码任务时，应在任务包中说明本地 `git add / git commit / git merge` 需使用 `sandbox_permissions="require_escalated"` 经 `auto-review` 审核执行，避免首次提交因只读 `.git` 误报 `BLOCKED`。
 
 ## 5. 统一三态决策、权限审批与 2 轮熔断
 

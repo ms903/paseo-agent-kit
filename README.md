@@ -21,7 +21,7 @@
 
 对新机器上的任意 Agent 说：
 
-> 克隆我的私有仓库 `git@github.com:<你的用户名>/paseo-agent-kit.git` 到本地目录（如 `~/paseo-agent-kit`），严格按里面的 `INSTALL_FOR_AGENT.md` 运行安装与自检脚本（不要擅自修改其他宿主配置），并把脱敏后的校验收据贴给我。
+> 克隆我的私有仓库 `git@github.com:ms903/paseo-agent-kit.git` 到本地目录（如 `~/paseo-agent-kit`），严格按里面的 `INSTALL_FOR_AGENT.md` 运行安装与自检脚本（不要擅自修改其他宿主配置），并把脱敏后的校验收据贴给我。
 
 ## 手动常用命令
 
