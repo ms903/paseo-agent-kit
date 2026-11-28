@@ -3,6 +3,7 @@
 import argparse
 import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,8 +26,8 @@ FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_p
               "after_profiles_write", "after_reload2", "after_skills_link")
 
 
-def selected_packs(csv):
-    lock = read_json(ROOT / "kit.lock.json")
+def selected_packs(csv, lock_path=None):
+    lock = read_json(lock_path if lock_path is not None else ROOT / "kit.lock.json")
     names = list(dict.fromkeys(part.strip() for part in csv.split(",") if part.strip()))
     if not names or any(name not in lock["packs"] for name in names):
         raise KitError("INVALID_PACKS")
@@ -42,12 +43,13 @@ def locked_external(packs, enabled):
         if (not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit)
                 or not isinstance(subdir, str) or not subdir.strip()
                 or Path(subdir).is_absolute() or ".." in Path(subdir).parts
-                or skill.get("lockStatus") == "unpinned_pending_stage3"):
+                or skill.get("lockStatus") != "pinned"):
             raise KitError("EXTERNAL_SKILL_NOT_LOCKED")
     return skills
 
 
-def link_plan(home, skills):
+def link_plan(home, skills, owned_roots=None):
+    roots = [root.resolve() for root in (ROOT, *(owned_roots or ()))]
     plan = []
     for cli, relative in SKILL_ROOTS.items():
         for name, source in skills.items():
@@ -56,7 +58,7 @@ def link_plan(home, skills):
             status = "linked"
             if target.is_symlink():
                 previous = {"kind": "symlink", "target": os.readlink(target)}
-                if not target.resolve().is_relative_to(ROOT):
+                if not any(target.resolve().is_relative_to(root) for root in roots):
                     status = "preserved_external_symlink"
             elif target.exists():
                 status = "preserved_host_dir" if target.is_dir() else "preserved_host_file"
@@ -145,17 +147,23 @@ def make_parents(directory, journal, journal_path):
 def download_external(skills, destination):
     """Materialize locked sources inside this transaction's private receipt area."""
     result = {}
+    repos = {}
     for skill in skills:
-        checkout = destination / skill["name"]
-        checkout.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for arguments in (["git", "clone", "--no-checkout", "--", skill["repo"], str(checkout)],
-                          ["git", "-C", str(checkout), "checkout", "--detach", skill["pinnedCommit"]]):
-            try:
-                completed = subprocess.run(arguments, capture_output=True, timeout=180)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                raise KitError("EXTERNAL_FETCH_UNAVAILABLE") from error
-            if completed.returncode:
-                raise KitError("EXTERNAL_FETCH_FAILED")
+        key = (skill["repo"], skill["pinnedCommit"])
+        if key not in repos:
+            digest = hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()[:16]
+            checkout = destination / "_repos" / digest
+            checkout.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for arguments in (["git", "clone", "--no-checkout", "--", key[0], str(checkout)],
+                              ["git", "-C", str(checkout), "checkout", "--detach", key[1]]):
+                try:
+                    completed = subprocess.run(arguments, capture_output=True, timeout=180)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    raise KitError("EXTERNAL_FETCH_UNAVAILABLE") from error
+                if completed.returncode:
+                    raise KitError("EXTERNAL_FETCH_FAILED")
+            repos[key] = checkout
+        checkout = repos[key]
         source = (checkout / skill["skillSubdir"]).resolve()
         if not source.is_relative_to(checkout.resolve()) or not (source / "SKILL.md").is_file():
             raise KitError("EXTERNAL_SKILL_SUBDIR_INVALID")
@@ -164,7 +172,7 @@ def download_external(skills, destination):
 
 
 def install(args):
-    names, packs = selected_packs(args.packs)
+    names, packs = selected_packs(args.packs, args.lock_file)
     external = locked_external(packs, args.install_external_skills)  # Before any writes.
     home, home_dir = Path(args.paseo_home).expanduser().resolve(), Path(args.home_dir).expanduser().resolve()
     config_path = home / "config.json"
@@ -175,7 +183,9 @@ def install(args):
     skills = {name: ROOT / "skills" / name for name in local}
     if any(not (source / "SKILL.md").is_file() for source in skills.values()):
         raise KitError("LOCAL_SKILL_MISSING")
-    links = link_plan(home_dir, skills)
+    owned_roots = [home / "kit-receipts"]
+    links = link_plan(home_dir, skills, owned_roots)
+    remove_ids = {part.strip() for part in args.remove_profile_ids.split(",") if part.strip()}
     core_ready = shutil.which("agy") is not None
     receipt = {"ok": True, "status": "ready" if core_ready else "CORE_NOT_READY",
                "paseoHome": str(home), "packs": names, "coreReady": core_ready,
@@ -185,6 +195,7 @@ def install(args):
     if args.dry_run:
         receipt.update(dryRun=True, externalSkills=[item["name"] for item in external],
                        replaceLegacyProfiles=args.replace_legacy_profiles,
+                       removeProfileIds=sorted(remove_ids),
                        disableAutoArchive=args.disable_auto_archive)
         return receipt
 
@@ -195,6 +206,7 @@ def install(args):
             workers[worker]["env"] = copy.deepcopy(environment)
     old_profiles = config.get("daemon", {}).get("agentProfiles", [])
     ids = {p["id"] for p in templates}
+    ids.update(remove_ids)
     legacy_names = {p["name"] for p in templates}
     if args.replace_legacy_profiles:
         ids.update(p["id"] for p in old_profiles if p.get("name") in legacy_names)
@@ -292,7 +304,7 @@ def install(args):
         if external:
             stage("fetching_external_skills")
             sources = download_external(external, directory / (stamp + ".external"))
-            journal["links"].extend(link_plan(home_dir, sources))
+            journal["links"].extend(link_plan(home_dir, sources, owned_roots))
         stage("linking_skills")
         for item in journal["links"]:
             if item["status"] != "linked":
@@ -328,9 +340,11 @@ def install(args):
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--packs", default="core")
+    result.add_argument("--lock-file", default=str(ROOT / "kit.lock.json"))
     profiles = result.add_mutually_exclusive_group()
     profiles.add_argument("--keep-existing-profiles", action="store_true", default=True)
     profiles.add_argument("--replace-legacy-profiles", action="store_true")
+    result.add_argument("--remove-profile-ids", default="")
     result.add_argument("--disable-auto-archive", action="store_true")
     result.add_argument("--install-external-skills", action="store_true")
     result.add_argument("--paseo-home", default=os.environ.get("PASEO_HOME", str(Path.home() / ".paseo")))

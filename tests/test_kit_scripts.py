@@ -252,10 +252,157 @@ else: sys.exit(3)
         self.assertEqual(again["status"], "rolled_back")
 
     def test_unlocked_external_skills_rejected_before_any_write(self):
+        lock = json.loads((ROOT / "kit.lock.json").read_text())
+        lock["packs"]["core"]["externalSkills"][0].update(
+            pinnedCommit=None, skillSubdir=None, lockStatus="unpinned_pending_stage3")
+        lock_path = self.root / "unlocked-kit.lock.json"
+        write_json(lock_path, lock)
         before = tree_snapshot(self.root)
-        receipt = self.install("--install-external-skills", expected=1)
+        receipt = self.install("--install-external-skills", "--lock-file", lock_path, expected=1)
         self.assertEqual(receipt["error"], "EXTERNAL_SKILL_NOT_LOCKED")
         self.assertEqual(before, tree_snapshot(self.root))
+
+    def test_kit_lock_all_external_skills_pinned_valid(self):
+        lock = json.loads((ROOT / "kit.lock.json").read_text())
+        self.assertEqual(lock["kitVersion"], "1.0.0")
+        skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
+        self.assertEqual(len(skills), 10)
+        self.assertEqual(len({skill["name"] for skill in skills}), 10)
+        for skill in skills:
+            with self.subTest(skill=skill["name"]):
+                self.assertRegex(skill["pinnedCommit"], r"\A[0-9a-fA-F]{40}\Z")
+                subdir = skill["skillSubdir"]
+                self.assertIsInstance(subdir, str)
+                self.assertTrue(subdir.strip())
+                self.assertFalse(Path(subdir).is_absolute())
+                self.assertNotIn("..", Path(subdir).parts)
+                self.assertEqual(skill["lockStatus"], "pinned")
+
+    def test_locked_external_skills_install_dedup_idempotent_and_rollback(self):
+        git = shutil.which("git")
+        repo = self.root / "skill-repo"
+        repo.mkdir()
+        nested = repo / "skills/nested"
+        nested.mkdir(parents=True)
+        (repo / "SKILL.md").write_text("root pinned content\n")
+        (nested / "SKILL.md").write_text("nested pinned content\n")
+
+        def git_run(*arguments):
+            result = subprocess.run([git, "-C", str(repo), *arguments], env=self.env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout.strip()
+
+        git_run("init")
+        git_run("add", ".")
+        git_run("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-m", "Pinned skills")
+        commit = git_run("rev-parse", "HEAD")
+        # The pinned commit differs from HEAD, so checkout must actually run.
+        (repo / "SKILL.md").write_text("new unpinned content\n")
+        git_run("add", ".")
+        git_run("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-m", "Later content")
+        calls_path = self.root / "git-calls.jsonl"
+        git_wrapper = self.bin / "git"
+        git_wrapper.write_text(f"#!{sys.executable}\n" + f"""
+import json, os, sys
+with open({str(calls_path)!r}, 'a') as stream:
+    stream.write(json.dumps(sys.argv[1:]) + '\\n')
+os.execv({git!r}, [{git!r}, *sys.argv[1:]])
+""")
+        git_wrapper.chmod(0o755)
+        skills = [{"name": name, "repo": str(repo), "pinnedCommit": commit,
+                   "skillSubdir": subdir, "lockStatus": "pinned"}
+                  for name, subdir in (("external-root", "."), ("external-nested", "skills/nested"))]
+        lock = json.loads((ROOT / "kit.lock.json").read_text())
+        lock["packs"]["core"]["externalSkills"] = [skills[0]]
+        lock["packs"]["docs"]["externalSkills"] = [skills[1]]
+        lock_path = self.root / "local-kit.lock.json"
+        write_json(lock_path, lock)
+        arguments = ("--packs", "core,docs", "--lock-file", lock_path)
+        original_home = tree_snapshot(self.home)
+        first = self.install(*arguments, "--install-external-skills")
+        self.assertTrue(first["ok"])
+        first_config, first_links = self.config(), tree_snapshot(self.home)
+        receipt_root = self.paseo_home / "kit-receipts"
+        checkouts = list(receipt_root.glob("*.external/_repos/*"))
+        self.assertEqual(len(checkouts), 1)
+        checkout = checkouts[0]
+        self.assertFalse((checkout / ".git/HEAD").read_text().startswith("ref:"))
+        self.assertEqual((checkout / ".git/HEAD").read_text().strip(), commit)
+        for relative in (".codex/skills", ".gemini/config/skills", ".grok/skills"):
+            for skill, source in (("external-root", checkout), ("external-nested", checkout / "skills/nested")):
+                link = self.home / relative / skill
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(link.resolve(), source)
+                self.assertEqual((link / "SKILL.md").read_text(),
+                                 "root pinned content\n" if skill == "external-root" else "nested pinned content\n")
+        before = tree_snapshot(self.root)
+        verified = self.run_script("verify_setup.py", *arguments, "--check-external-skills")
+        self.assertTrue(verified["ok"])
+        self.assertEqual(before, tree_snapshot(self.root))
+        for cli, relative in (("codex", ".codex/skills"), ("antigravity", ".gemini/config/skills"),
+                              ("grok", ".grok/skills")):
+            for skill in skills:
+                with self.subTest(cli=cli, missing=skill["name"]):
+                    link = self.home / relative / skill["name"]
+                    target = os.readlink(link)
+                    link.unlink()
+                    missing = self.run_script("verify_setup.py", *arguments, "--check-external-skills", expected=1)
+                    self.assertIn("SKILL_UNREADABLE:" + cli + ":" + skill["name"], missing["errors"])
+                    link.symlink_to(target, target_is_directory=True)
+        skill_file = checkout / "skills/nested/SKILL.md"
+        content = skill_file.read_text()
+        skill_file.unlink()
+        missing = self.run_script("verify_setup.py", *arguments, "--check-external-skills", expected=1)
+        for cli in ("codex", "antigravity", "grok"):
+            self.assertIn("SKILL_UNREADABLE:" + cli + ":external-nested", missing["errors"])
+        self.assertTrue(self.run_script("verify_setup.py", *arguments)["ok"])
+        skill_file.write_text(content)
+        second = self.install(*arguments, "--install-external-skills")
+        self.assertEqual(self.config(), first_config)
+        self.assertTrue(all(item["status"] == "linked" for item in second["skills"]))
+        self.assertNotEqual(tree_snapshot(self.home), first_links)
+        self.assertTrue(self.run_script("verify_setup.py", *arguments, "--check-external-skills")["ok"])
+        checkouts = list(receipt_root.glob("*.external/_repos/*"))
+        self.assertEqual(len(checkouts), 2)
+        calls = [json.loads(line) for line in calls_path.read_text().splitlines()]
+        self.assertEqual(sum(call[0] == "clone" for call in calls), 2)
+        self.assertEqual(sum(call[-3:] == ["checkout", "--detach", commit] for call in calls), 2)
+        for receipt in (first, second):
+            for key in ("backup", "journal", "receipt"):
+                self.assertEqual(stat.S_IMODE(Path(receipt[key]).stat().st_mode), 0o600)
+        self.run_script("rollback.py", second["journal"])
+        self.assertEqual(self.config(), first_config)
+        self.assertEqual(tree_snapshot(self.home), first_links)
+        self.run_script("rollback.py", first["journal"])
+        self.assert_original_owned()
+        self.assertEqual(tree_snapshot(self.home), original_home)
+
+    def test_remove_profile_ids_and_rollback_restores_order(self):
+        remove = {"id": "custom-legacy", "name": "Old Custom Role", "provider": "codex"}
+        keep = {"id": "custom-keep", "name": "My Role", "provider": "codex"}
+        self.original["daemon"]["agentProfiles"].insert(1, remove)
+        self.original["daemon"]["agentProfiles"].insert(4, keep)
+        write_json(self.config_path, self.original)
+        for flags in ((), ("--replace-legacy-profiles",)):
+            with self.subTest(flags=flags):
+                receipt = self.install(*flags, "--remove-profile-ids", " custom-legacy, absent-id, ")
+                profiles = self.config()["daemon"]["agentProfiles"]
+                self.assertNotIn(remove, profiles)
+                self.assertIn(keep, profiles)
+                if flags:
+                    self.assertFalse(any(p["id"].startswith("legacy-") for p in profiles))
+                else:
+                    self.assertEqual(profiles[:6], [p for p in self.original["daemon"]["agentProfiles"]
+                                                   if p != remove])
+                owned = json.loads(Path(receipt["journal"]).read_text())["owned"]["profiles"]
+                self.assertIn(remove["id"], owned["ids"])
+                self.assertNotIn(keep["id"], owned["ids"])
+                self.assertIn({"index": 1, "value": remove}, owned["original"])
+                self.run_script("rollback.py", receipt["journal"])
+                self.assert_original_owned()
 
     def test_replace_legacy_profiles_restores_original_order_and_keeps_custom(self):
         custom = {"id": "mine", "name": "Different Role", "provider": "codex"}

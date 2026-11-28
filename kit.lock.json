@@ -1,8 +1,8 @@
 {
-  "kitVersion": "2.5.0-draft",
+  "kitVersion": "1.0.0",
   "designRevision": "v2.5",
   "paseoTestedVersion": "0.18.1",
-  "externalLockPolicy": "External skills MUST pin both pinnedCommit (40-char SHA) and skillSubdir before --install-external-skills is allowed. Stage 1 runs with external installs disabled.",
+  "externalLockPolicy": "External skills MUST pin both pinnedCommit (40-char SHA) and skillSubdir before --install-external-skills is allowed.",
   "packs": {
     "core": {
       "description": "纯通用多 Agent 编排底座（不依赖 Git、科研或浏览器）",
@@ -15,9 +15,9 @@
           "name": "verification-before-completion",
           "source": "obra/superpowers@verification-before-completion",
           "repo": "https://github.com/obra/superpowers",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "22f0b463e7a5e579904dd6211a520321035526f7",
+          "skillSubdir": "skills/verification-before-completion",
+          "lockStatus": "pinned",
           "purpose": "实跑完成门铁律：本回合未跑验证命令并读输出前禁止宣称完成"
         }
       ],
@@ -33,54 +33,54 @@
           "name": "scientific-visualization",
           "source": "k-dense-ai/scientific-agent-skills@scientific-visualization",
           "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "c21d13b3cc2894680229ba9959a53281acb9200e",
+          "skillSubdir": "skills/scientific-visualization",
+          "lockStatus": "pinned",
           "purpose": "出版级科研绘图总合同（配色、尺寸快照、矢量/DPI、误差条规范）"
         },
         {
           "name": "matplotlib",
           "source": "k-dense-ai/scientific-agent-skills@matplotlib",
           "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "c21d13b3cc2894680229ba9959a53281acb9200e",
+          "skillSubdir": "skills/matplotlib",
+          "lockStatus": "pinned",
           "purpose": "Matplotlib 现代对象接口与多子图 API 参考"
         },
         {
           "name": "seaborn",
           "source": "k-dense-ai/scientific-agent-skills@seaborn",
           "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "c21d13b3cc2894680229ba9959a53281acb9200e",
+          "skillSubdir": "skills/seaborn",
+          "lockStatus": "pinned",
           "purpose": "Seaborn 统计分布与热力图 API 参考"
         },
         {
           "name": "academic-plotting",
           "source": "orchestra-research/ai-research-skills@academic-plotting",
           "repo": "https://github.com/Orchestra-Research/AI-Research-SKILLs",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "773a52944ba4747a18bd4ae9ade53fff041adcbc",
+          "skillSubdir": "20-ml-paper-writing/academic-plotting",
+          "lockStatus": "pinned",
           "purpose": "ML 训练曲线、消融柱状图与混淆矩阵（仅用数据图章节，禁用 AI 生图框图）"
         },
         {
           "name": "scientific-writing",
           "source": "k-dense-ai/scientific-agent-skills@scientific-writing",
           "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "c21d13b3cc2894680229ba9959a53281acb9200e",
+          "skillSubdir": "skills/scientific-writing",
+          "lockStatus": "pinned",
           "purpose": "科研正文事实合同（证据绑定、确证性/探索性区分、保留阴性结果）"
         },
         {
           "name": "scientific-critical-thinking",
           "source": "k-dense-ai/scientific-agent-skills@scientific-critical-thinking",
           "repo": "https://github.com/K-Dense-AI/scientific-agent-skills",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "c21d13b3cc2894680229ba9959a53281acb9200e",
+          "skillSubdir": "skills/scientific-critical-thinking",
+          "lockStatus": "pinned",
           "purpose": "独立方法学与统计口径审稿规范"
         }
       ],
@@ -120,27 +120,27 @@
           "name": "doc-coauthoring",
           "source": "anthropics/skills@doc-coauthoring",
           "repo": "https://github.com/anthropics/skills",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+          "skillSubdir": "skills/doc-coauthoring",
+          "lockStatus": "pinned",
           "purpose": "仅取 Stage 3 无上下文新鲜读者试读机制，提升人类可读性"
         },
         {
           "name": "humanizer",
           "source": "blader/humanizer@humanizer",
           "repo": "https://github.com/blader/humanizer",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "a32f24407364c74c812b43c15926d638bee1e072",
+          "skillSubdir": ".",
+          "lockStatus": "pinned",
           "purpose": "终审去 AI 腔与官腔润色（严禁改动数字、比较方向与引用）"
         },
         {
           "name": "pptx",
           "source": "anthropics/skills@pptx",
           "repo": "https://github.com/anthropics/skills",
-          "pinnedCommit": null,
-          "skillSubdir": null,
-          "lockStatus": "unpinned_pending_stage3",
+          "pinnedCommit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+          "skillSubdir": "skills/pptx",
+          "lockStatus": "pinned",
           "purpose": "Anthropic 官方可编辑原生 .pptx 创建与版式设计"
         }
       ],

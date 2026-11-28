@@ -72,7 +72,7 @@ def profile_security_errors(profile, template):
 
 
 def verify(args):
-    _, packs = selected_packs(args.packs)
+    _, packs = selected_packs(args.packs, args.lock_file)
     home = Path(args.paseo_home).expanduser().resolve()
     home_dir = Path(args.home_dir).expanduser().resolve()
     config_path = home / "config.json"
@@ -129,17 +129,19 @@ def verify(args):
     if any(p["status"] == "pending_enable" for p in kit_profiles):
         errors.append("PROFILES_PENDING_ENABLE")
     directories = {}
-    local = {name for pack in packs for name in pack["localSkills"]}
+    required = {name for pack in packs for name in pack["localSkills"]}
+    if args.check_external_skills:
+        required.update(skill["name"] for pack in packs for skill in pack["externalSkills"])
     for cli, relative in {**SKILL_ROOTS, "agents": ".agents/skills"}.items():
         directory = home_dir / relative
-        names = local | set(PROTECTED_SKILLS)
+        names = required | set(PROTECTED_SKILLS)
         if directory.is_dir():
             names.update(p.name for p in directory.iterdir())
         items = [{"skill": name, **skill_state(directory / name)} for name in sorted(names)]
         directories[cli] = {**skill_state(directory), "items": items}
         if cli != "agents":
             for item in items:
-                if item["skill"] in local and not (item["readable"] and item["skillFileReadable"]):
+                if item["skill"] in required and not (item["readable"] and item["skillFileReadable"]):
                     errors.append("SKILL_UNREADABLE:" + cli + ":" + item["skill"])
     receipts = home / "kit-receipts"
 
@@ -167,6 +169,8 @@ def main():
     parser.add_argument("--home-dir", default=str(Path.home()))
     parser.add_argument("--cwd", default=str(ROOT))
     parser.add_argument("--packs", default="core")
+    parser.add_argument("--lock-file", default=str(ROOT / "kit.lock.json"))
+    parser.add_argument("--check-external-skills", action="store_true")
     parser.add_argument("--paseo-bin", default="paseo")
     parser.add_argument("--probe-script", default=str(DEFAULT_PROBE))
     parser.add_argument("--json", action="store_true")
