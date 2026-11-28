@@ -118,6 +118,7 @@ else: sys.exit(3)
 """, encoding="utf-8")
         self.paseo_bin.chmod(0o755)
         (self.bin / "node").symlink_to(NODE)
+        (self.bin / "git").symlink_to(shutil.which("git"))
         for name in ("agy", "codex", "grok"):
             tool = self.bin / name
             tool.write_text("#!/bin/sh\nexit 0\n")
@@ -169,9 +170,8 @@ else: sys.exit(3)
         config = self.config()
         self.assertEqual(config["daemon"]["agentProfiles"][:5], self.old_profiles)
         profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"][5:]}
-        self.assertEqual(len(profiles), 9)
+        self.assertEqual(len(profiles), 8)
         self.assertEqual(profiles["kit_fast_worker_hydrogen"]["modeId"], "default")
-        self.assertEqual(profiles["kit_planner_gemini"]["modeId"], "plan")
         self.assertNotIn("modeId", profiles["kit_researcher_grok"])
         self.assertFalse(config["daemon"]["autoArchiveAfterMerge"])
         providers = config["agents"]["providers"]
@@ -286,7 +286,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.0.0")
+        self.assertEqual(lock["kitVersion"], "1.1.0")
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -327,6 +327,7 @@ else: sys.exit(3)
                 "-c", "commit.gpgsign=false", "commit", "-m", "Later content")
         calls_path = self.root / "git-calls.jsonl"
         git_wrapper = self.bin / "git"
+        git_wrapper.unlink()
         git_wrapper.write_text(f"#!{sys.executable}\n" + f"""
 import json, os, sys
 with open({str(calls_path)!r}, 'a') as stream:
@@ -348,7 +349,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         self.assertTrue(first["ok"])
         first_config, first_links = self.config(), tree_snapshot(self.home)
         receipt_root = self.paseo_home / "kit-receipts"
-        checkouts = list(receipt_root.glob("*.external/_repos/*"))
+        checkouts = list((self.paseo_home / "kit-cache/external").glob("*"))
         self.assertEqual(len(checkouts), 1)
         checkout = checkouts[0]
         self.assertFalse((checkout / ".git/HEAD").read_text().startswith("ref:"))
@@ -385,13 +386,13 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         second = self.install(*arguments, "--install-external-skills")
         self.assertEqual(self.config(), first_config)
         self.assertTrue(all(item["status"] == "linked" for item in second["skills"]))
-        self.assertNotEqual(tree_snapshot(self.home), first_links)
+        self.assertEqual(tree_snapshot(self.home), first_links)
         self.assertTrue(self.run_script("verify_setup.py", *arguments, "--check-external-skills")["ok"])
-        checkouts = list(receipt_root.glob("*.external/_repos/*"))
-        self.assertEqual(len(checkouts), 2)
+        checkouts = list((self.paseo_home / "kit-cache/external").glob("*"))
+        self.assertEqual(len(checkouts), 1)
         calls = [json.loads(line) for line in calls_path.read_text().splitlines()]
-        self.assertEqual(sum(call[0] == "clone" for call in calls), 2)
-        self.assertEqual(sum(call[-3:] == ["checkout", "--detach", commit] for call in calls), 2)
+        self.assertEqual(sum(call[0] == "clone" for call in calls), 1)
+        self.assertEqual(sum(call[-3:] == ["checkout", "--detach", commit] for call in calls), 1)
         for receipt in (first, second):
             for key in ("backup", "journal", "receipt"):
                 self.assertEqual(stat.S_IMODE(Path(receipt[key]).stat().st_mode), 0o600)
@@ -432,7 +433,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         write_json(self.config_path, self.original)
         receipt = self.install("--replace-legacy-profiles")
         profiles = self.config()["daemon"]["agentProfiles"]
-        self.assertEqual(len(profiles), 10)
+        self.assertEqual(len(profiles), 9)
         self.assertEqual(profiles[0], custom)
         self.assertFalse(any(p["id"].startswith("legacy-") for p in profiles))
         self.run_script("rollback.py", receipt["journal"])
@@ -463,7 +464,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 receipt = self.run_script("verify_setup.py", expected=1 if missing else 0)
                 self.assertEqual(receipt["ok"], not missing)
                 self.assertEqual(receipt["status"], "CORE_NOT_READY" if missing else "ready")
-                self.assertEqual(len(receipt["kitProfiles"]), 9)
+                self.assertEqual(len(receipt["kitProfiles"]), 8)
                 self.assertTrue(all(p["status"] == "enabled" and p["reasons"] == [] for p in receipt["kitProfiles"]))
                 self.assertEqual(len(receipt["legacyProfiles"]), 5)
                 planner = next(p for p in receipt["kitProfiles"] if p["id"] == "kit_planner_gpt")
@@ -484,7 +485,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         receipt = self.install()
         self.assertEqual(receipt["status"], "pending_enable")
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"]}
-        for name in ("kit_fast_worker_hydrogen", "kit_planner_gemini", "kit_researcher_grok"):
+        for name in ("kit_fast_worker_hydrogen", "kit_researcher_grok"):
             self.assertNotIn("modeId", profiles[name])
             self.assertEqual(next(p for p in receipt["profiles"] if p["id"] == name)["status"], "pending_enable")
             if name != "kit_researcher_grok":
@@ -495,7 +496,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         baseline = self.config()
         missing = object()
         cases = [(p["id"], ("provider",), "codex", "provider_mismatch") for p in self.templates]
-        for profile_id in ("kit_fast_worker_hydrogen", "kit_planner_gemini", "kit_researcher_grok"):
+        for profile_id in ("kit_fast_worker_hydrogen", "kit_researcher_grok"):
             cases.extend((profile_id, ("options", "auto_accept"), value, "auto_accept_not_false")
                          for value in (True, 0, missing))
         for profile_id in ("kit_developer_sol61", "kit_validator_sol61", "kit_planner_gpt", "kit_specialist_astra"):
@@ -529,7 +530,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         provider = next(p for p in self.capabilities["providers"] if p["provider"] == "antigravity-worker")
         provider["modes"].append({"id": "full-access"})
         write_json(self.catalog_path, self.capabilities)
-        for profile_id in ("kit_fast_worker_hydrogen", "kit_planner_gemini"):
+        for profile_id in ("kit_fast_worker_hydrogen",):
             with self.subTest(profile=profile_id):
                 config = copy.deepcopy(baseline)
                 profile = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == profile_id)
@@ -718,6 +719,191 @@ export async function connectToDaemon(options) {
         self.assertFalse(receipt["providers"][1]["enabled"])
         self.assertEqual(json.loads(closed.read_text()), {"snapshotCalls": 2, "modesLoaded": True})
         self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_upgrade_plan_ignores_runtime_fields_and_normalizes_packs(self):
+        self.install()
+        config = self.config()
+        fast = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == "kit_fast_worker_hydrogen")
+        self.assertEqual(fast["modeId"], "default")
+        self.assertEqual(config["agents"]["providers"]["antigravity-worker"]["env"]["API_KEY"], SECRET)
+        config["agents"]["providers"]["grok-worker"]["env"] = {"API_KEY": SECRET}
+        write_json(self.config_path, config)
+        before = tree_snapshot(self.root)
+        for action in ("--plan", "--check"):
+            result = self.run_script("upgrade.py", action, "--packs", " core, core, , ")
+            self.assertEqual(result["profiles"]["update"], [])
+            self.assertEqual(result["providers"]["update"], [])
+        self.assertEqual(before, tree_snapshot(self.root))
+        result = self.run_script("upgrade.py", "--plan", "--packs", " , , ", expected=1)
+        self.assertEqual(result["error"], "INVALID_PACKS")
+        self.assertEqual(before, tree_snapshot(self.root))
+        # Declared fields must still report real drift.
+        fast["model"] = "changed-model"
+        config["agents"]["providers"]["antigravity-worker"]["paseoTools"]["enabled"] = True
+        write_json(self.config_path, config)
+        result = self.run_script("upgrade.py", "--plan")
+        self.assertEqual(result["profiles"]["update"], ["kit_fast_worker_hydrogen"])
+        self.assertEqual(result["providers"]["update"], ["antigravity-worker"])
+
+    def test_repair_v1_relocation_without_state_uses_latest_active_journal(self):
+        receipt = self.install()
+        (self.paseo_home / "kit-state.json").unlink()
+        old = self.root / "relocated-away"
+        journal_path = Path(receipt["journal"])
+        journal = json.loads(journal_path.read_text())
+        journal["probeScript"] = str(old / "scripts/probe_capabilities.mjs")
+        write_json(journal_path, journal)
+        write_json(self.paseo_home / "kit-receipts/9999.journal.json",
+                   {"status": "rolled_back", "probeScript": "/unrelated/scripts/probe.mjs"})
+        for relative in (".codex/skills", ".gemini/config/skills", ".grok/skills"):
+            for skill in ("paseo-orchestrate", "human-output-gate"):
+                path = self.home / relative / skill
+                path.unlink()
+                path.symlink_to(old / "skills" / skill)
+        result = self.run_script("upgrade.py", "--repair")
+        self.assertEqual(result["status"], "repaired")
+        for relative in (".codex/skills", ".gemini/config/skills", ".grok/skills"):
+            for skill in ("paseo-orchestrate", "human-output-gate"):
+                self.assertEqual((self.home / relative / skill).resolve(), ROOT / "skills" / skill)
+        self.run_script("rollback.py", result["installation"]["journal"])
+        self.assertFalse((self.paseo_home / "kit-state.json").exists())
+        self.assertEqual(os.readlink(self.home / ".codex/skills/paseo-orchestrate"),
+                         str(old / "skills/paseo-orchestrate"))
+
+    def test_v1_upgrade_state_and_rollback(self):
+        deprecated = {"id": "kit_planner_gemini", "name": "Planner-Gemini", "provider": "antigravity-worker"}
+        self.original["daemon"]["agentProfiles"].append(deprecated)
+        write_json(self.config_path, self.original)
+        result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
+        self.assertEqual(result["status"], "upgraded")
+        state_path = self.paseo_home / "kit-state.json"
+        state = json.loads(state_path.read_text())
+        self.assertEqual(state["kitVersion"], "1.1.0")
+        self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
+        self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
+        self.assertTrue(self.run_script("verify_setup.py")["ok"])
+        self.run_script("upgrade.py", "--rollback")
+        self.assert_original_owned()
+        self.assertFalse(state_path.exists())
+
+    def test_verify_deprecated_profile(self):
+        self.install()
+        config = self.config()
+        config["daemon"]["agentProfiles"].append({"id": "kit_planner_gemini", "name": "Old", "provider": "codex"})
+        write_json(self.config_path, config)
+        result = self.run_script("verify_setup.py", expected=1)
+        self.assertIn("DEPRECATED_KIT_PROFILE:kit_planner_gemini", result["errors"])
+
+    def test_upgrade_readonly_check_plan_and_git_show(self):
+        self.install()
+        for flags in (("--check",), ("--plan",), ("--plan", "--to", "HEAD"), ("--dry-run",)):
+            before = tree_snapshot(self.root)
+            repo_before = tree_snapshot(ROOT)
+            result = self.run_script("upgrade.py", *flags)
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.1.0")
+            self.assertEqual(before, tree_snapshot(self.root))
+            self.assertEqual(repo_before, tree_snapshot(ROOT))
+
+    def test_upgrade_post_verify_rollback_restores_state_links_config(self):
+        self.install()
+        state_path = self.paseo_home / "kit-state.json"
+        before_state = state_path.read_bytes()
+        before_config = self.config()
+        before_links = tree_snapshot(self.home)
+        (self.bin / "agy").unlink()
+        result = self.run_script("upgrade.py", "--apply", "--skip-tests", expected=1)
+        self.assertEqual(result["status"], "upgrade_rolled_back")
+        self.assertEqual(result["error"], "POST_VERIFY_FAILED")
+        self.assertEqual(state_path.read_bytes(), before_state)
+        self.assertEqual(self.config(), before_config)
+        self.assertEqual(tree_snapshot(self.home), before_links)
+
+    def test_repair_relocated_links_preserves_entities_and_external_links(self):
+        self.install()
+        state_path = self.paseo_home / "kit-state.json"
+        state = json.loads(state_path.read_text())
+        old = self.root / "old-repo"
+        state["repoPath"] = str(old)
+        write_json(state_path, state)
+        for relative in (".codex/skills", ".gemini/config/skills", ".grok/skills"):
+            for skill in ("paseo-orchestrate", "human-output-gate"):
+                path = self.home / relative / skill
+                path.unlink()
+                path.symlink_to(old / "skills" / skill)
+        entity = self.home / ".codex/skills/paseo-orchestrate"
+        entity.unlink()
+        entity.mkdir()
+        (entity / "SKILL.md").write_text("operator")
+        external = self.root / "external"
+        external.mkdir()
+        (external / "SKILL.md").write_text("external")
+        link = self.home / ".codex/skills/human-output-gate"
+        link.unlink()
+        link.symlink_to(external)
+        result = self.run_script("upgrade.py", "--repair")
+        self.assertEqual(result["status"], "repaired")
+        self.assertEqual((entity / "SKILL.md").read_text(), "operator")
+        self.assertEqual(link.resolve(), external)
+        self.assertEqual((self.home / ".grok/skills/paseo-orchestrate").resolve(), ROOT / "skills/paseo-orchestrate")
+        self.assertEqual(json.loads(state_path.read_text())["repoPath"], str(ROOT))
+
+    def test_deprecated_skill_unlink_rollback_and_custom_profile_preservation(self):
+        self.install()
+        state_path = self.paseo_home / "kit-state.json"
+        state = json.loads(state_path.read_text())
+        state["managed"]["localSkills"].append("retired-skill")
+        state["managed"]["profileIds"].append("user-custom")
+        write_json(state_path, state)
+        path = self.home / ".codex/skills/retired-skill"
+        path.symlink_to(ROOT / "skills/retired-skill")
+        config = self.config()
+        custom = {"id": "user-custom", "name": "Custom", "provider": "codex"}
+        config["daemon"]["agentProfiles"].append(custom)
+        write_json(self.config_path, config)
+        result = self.install()
+        self.assertFalse(path.is_symlink())
+        self.assertIn(custom, self.config()["daemon"]["agentProfiles"])
+        self.run_script("rollback.py", result["journal"])
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(os.readlink(path), str(ROOT / "skills/retired-skill"))
+
+    def test_upgrade_to_ref_dirty_clean_and_preflight_restore(self):
+        repo = self.root / "kit-repo"
+        shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        git_bin = shutil.which("git")
+        def git(*args):
+            result = subprocess.run([git_bin, "-C", str(repo), *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        git("init", "-b", "fixture")
+        git("add", ".")
+        git("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid", "commit", "-m", "base")
+        # A deliberately failing target test proves preflight restores the branch.
+        (repo / "tests/test_kit_scripts.py").write_text("import unittest\nclass Fail(unittest.TestCase):\n def test_fail(self): self.fail('fixture')\n")
+        git("add", ".")
+        git("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid", "commit", "-m", "target")
+        git("tag", "test-target")
+        git("checkout", "fixture~1", "-b", "original")
+        command = [sys.executable, "-B", str(repo / "scripts/upgrade.py"), "--apply", "--to", "test-target", "--no-fetch",
+                   "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home), "--cwd", str(self.root),
+                   "--paseo-bin", str(self.paseo_bin), "--probe-script", str(self.probe_path), "--json"]
+        def run(extra, expected):
+            result = subprocess.run(command + extra, capture_output=True, text=True, env=self.env, timeout=60)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            for secret in (SECRET, PASSWORD):
+                self.assertNotIn(secret, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+        (repo / "dirty").write_text("dirty")
+        self.assertEqual(run(["--skip-tests"], 1)["error"], "DIRTY_REPO")
+        (repo / "dirty").unlink()
+        original = self.config_path.read_bytes()
+        self.assertEqual(run([], 1)["error"], "PREFLIGHT_TESTS_FAILED")
+        self.assertEqual(git("branch", "--show-current"), "original")
+        self.assertEqual(self.config_path.read_bytes(), original)
+        self.assertFalse((self.paseo_home / "kit-state.json").exists())
+        self.assertEqual(run(["--skip-tests"], 0)["status"], "upgraded")
+        self.assertEqual(git("rev-parse", "HEAD"), git("rev-parse", "test-target"))
+        self.assertEqual(json.loads((self.paseo_home / "kit-state.json").read_text())["repoPath"], str(repo))
 
 
 if __name__ == "__main__":

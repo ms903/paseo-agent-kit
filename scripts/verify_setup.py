@@ -128,6 +128,17 @@ def verify(args):
             errors.extend(profile_security_errors(profile, expected[profile["id"]]))
     if any(p["status"] == "pending_enable" for p in kit_profiles):
         errors.append("PROFILES_PENDING_ENABLE")
+    for identifier in read_json(args.lock_file).get("deprecatedProfileIds", []):
+        if any(p["id"] == identifier for p in profiles):
+            errors.append("DEPRECATED_KIT_PROFILE:" + identifier)
+    state_path = home / "kit-state.json"
+    state = read_json(state_path) if state_path.is_file() else {}
+    state_summary = {"exists": state_path.is_file(),
+                     "permissions": oct(stat.S_IMODE(state_path.stat().st_mode)) if state_path.exists() else None,
+                     **{k: state.get(k) for k in ("kitVersion", "kitCommit", "repoPath")},
+                     "historyCount": len(state.get("history", []))}
+    if state_path.exists() and state_summary["permissions"] != "0o600":
+        errors.append("KIT_STATE_PERMISSIONS")
     directories = {}
     required = {name for pack in packs for name in pack["localSkills"]}
     if args.check_external_skills:
@@ -150,7 +161,7 @@ def verify(args):
         return str(paths[-1]) if paths else None
 
     return {"ok": not errors, "status": "CORE_NOT_READY" if not available["agy"] else "failed" if errors else "ready",
-            "paseoHome": str(home), "paseoVersion": capabilities.get("paseoVersion", validation.get("paseoVersion")),
+            "kitState": state_summary, "paseoHome": str(home), "paseoVersion": capabilities.get("paseoVersion", validation.get("paseoVersion")),
             "daemonVersion": capabilities.get("daemonVersion"), "configExists": exists,
             "configPermissions": oct(mode) if mode is not None else None,
             "schema": validation, "injectIntoAgents": safe_boolean(daemon.get("mcp", {}).get("injectIntoAgents")),

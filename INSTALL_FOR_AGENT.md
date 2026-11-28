@@ -4,7 +4,7 @@
 
 ## 硬性安全规则
 
-1. **只执行本仓库提供的确定性脚本**（`scripts/install.py`、`scripts/verify_setup.py`、`scripts/rollback.py`），不得绕过脚本直接覆盖 `~/.paseo/config.json` 或覆盖宿主已有的实体 Skill 目录。
+1. **只执行本仓库提供的确定性脚本**（`scripts/install.py`、`scripts/verify_setup.py`、`scripts/rollback.py`、`scripts/upgrade.py`），不得绕过脚本直接覆盖 `~/.paseo/config.json` 或覆盖宿主已有的实体 Skill 目录。
 2. **禁止泄露敏感信息**：绝不打印、回显或提交任何 API Key、Token、`env` 值、认证密码或 `~/.paseo/config.json` 原文。只向用户汇报 `verify_setup.py` 输出的脱敏校验收据。
 3. **默认灰度保留旧 Profile**：除非用户明确要求替换旧 Profile，否则必须携带 `--keep-existing-profiles`。
 4. **失败即回滚**：若 `install.py` 返回非 0 退出码，脚本会自动按事务日志触发精细回滚；若中断未自动回滚，请运行 `python3 scripts/rollback.py <journal_path>` 后如实汇报错误，不得留半截配置。
@@ -47,3 +47,23 @@ python3 scripts/verify_setup.py
 - `daemon.mcp.injectIntoAgents` 与 `daemon.autoArchiveAfterMerge` 当前状态
 - 三侧 CLI（Antigravity / Codex / Grok）技能目录软链与发现状态，以及检测到的既有实体 Skill 目录
 - 事务日志路径（用于日后按需精准回滚）
+
+## v1.1.0 升级与修复
+
+现在有 **8 个角色 Profile**：Orchestrator、Orchestrator-Carbon、Developer、Validator、Fast-Worker、Planner-GPT、Specialist-Astra、Researcher-Grok。Planner-Gemini 自动退役清理，回滚可恢复；宿主自定义 Profile 保留。L1 单轻量 Worker、主控直验；L2 单 Developer，Planner-GPT 与 Validator 按需启用；L3 必须先取得用户明示同意，单 Planner-GPT 挑刺。所有思考档位不变，worktree 默认不开。
+
+```bash
+# 看状态与升级差异：默认严格只读，不切换 checkout
+python3 scripts/upgrade.py --check --json
+python3 scripts/upgrade.py --plan --to v1.1.0 --json
+# 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
+python3 scripts/upgrade.py --apply --to v1.1.0 --no-fetch
+# 仓库搬迁后修复软链；已有缓存直接复用
+python3 scripts/upgrade.py --repair
+# 回退最近一次成功安装/升级
+python3 scripts/upgrade.py --rollback
+```
+
+`--packs`、`--install-external-skills`、`--disable-auto-archive` 显式值优先于状态账本；对应 `--no-install-external-skills` / `--no-disable-auto-archive` 可关闭。`--skip-tests` 跳过升级前测试，终验仍强制执行。`--keep-history 5` 控制历史清理，保留日志引用的备份和缓存不会被删除。`--fetch` 是显式网络操作，会写 Git 元数据；不带它的 check/plan 严格零写盘。新安装可加 `install.py --verify` 在终验失败时自动回滚。
+
+状态账本 `~/.paseo/kit-state.json` 和事务记录均为 0600；缓存位于 `~/.paseo/kit-cache/external/<repoHash16>-<commit12>/`。无账本的 v1.0.0 从最新成功收据或已有配置推断。真机执行前先审阅脱敏计划，不输出配置原文或环境变量。

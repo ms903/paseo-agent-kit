@@ -1,0 +1,37 @@
+# v2.6 · paseo-agent-kit v1.1.0
+
+## 少开会话，不降思考档位
+
+L1 · Fast（默认快跑）：1–3 文件小修/配置/脚本/文档/小 Bug，主控精准定位文件与行号，直接派 1 个 Fast-Worker 或 Developer；主控不写代码。免 Planner、黑板文件、worktree 与独立 Validator 会话，主控审 git diff + 复跑测试闭环。
+L2 · Lite（常规弹性）：主控读关键代码写 ≤1 屏紧凑计划；Planner-GPT 按任务按需启用，有真实设计分歧、接口边界不明显或较高回归风险时派 1 个做 ≤150 行精简挑刺，清晰则免。派 1 个 Developer 附精准上下文包执行。Validator 按任务决定：核心逻辑、安全/数据边界、缺完备自动化测试、较高回归风险或首轮返工则派独立 Validator 隔离实测；边界清晰、测试充分且低风险则主控审 git diff + 复跑测试闭环。
+L3 · Heavy：高风险核心架构重构、难回滚变更、重大技术路线分歧或关键实验。启动前强制先向用户给出“L2 轻快 vs L3 重型（多出的步骤与预计耗时）”对比，等用户明示同意才启动，记 l3UserApproved=true。完整黑板（01-spec.md + plan_rev 权威计划），按需 worktree 隔离；主控(Gemini)起草紧凑方案 + 1 个 Planner-GPT 精简挑刺（≤150 行，只指真实隐患与更简路径，禁长篇论文）→ 执行 → 独立 Validator 隔离实测。
+所有 Profile 的 thinkingOptionId 保持不变，提速靠减少会话与上下文，不降思考档位。
+
+## 固定需求澄清
+
+需求分析阶段固定执行 grill-me（不跳过、不靠猜）：L2 与 L3 必做，围绕需求决策树逐项澄清目标、边界/Non-Goals、异常与降级策略、验收标准。能通过读代码自查的事实先自查再问；其余向用户给出带推荐项的精准问题，直到关键歧义清零再推进。L2 精准紧凑，聚焦实质边界不凑废话；L3 深度问透并冻结 01-spec.md。L1 仅指令已 100% 明确、零歧义时免追问直派；凡需要需求分析或存在缺口，同样先做轻量 grill-me 问清再开工。
+
+## 精准派工
+
+只读探索可优先利用 Antigravity 内置轻量 research 子代理（免 Paseo 冷启动）。外部 Worker 必须附精准上下文包：精确路径+行号、相关调用者、不变量、可写范围、plan_rev、测试命令、停止条件、回报与输出预算；禁止让 Worker 从头通读全仓。实现回报只给改动、证据与实际阻碍，完整日志落盘不灌会话。
+
+## Git 与隔离
+
+Worktree 默认不开：单任务顺序开发且主目录干净时直接在当前仓切分支。仅四种情况开独立 worktree：① 多 Worker 并行写代码；② 主目录有未提交脏改动；③ 同时运行多套服务预览或长周期实验；④ 用户明确要求隔离。
+L2/L3 一律从最新基线切 <type>/<short-slug> 分支，严禁在 main/master 直接大改；记录 baseSha、branch、useWorktree。无逐次明确授权，严禁 git push、git push --force、git reset --hard 丢弃未备份提交、删除未合并分支、改写远端历史。严禁提交 .paseo-runs/、临时日志、敏感配置或私图。main 未前移时经许可合入并删分支；main 前移或多分支必先在独立集成分支合入终验。
+Worktree 禁 editable install 指回主仓，唯一产物外置；归档前查 list_workspaces(includeBackground: true) 与 git worktree list。
+## 状态账本与升级流水线
+
+8 个 Profile；退役 kit_planner_gemini，保留三个 paseoTools.enabled=false 的 Worker Provider。外部 10 个技能锁定 SHA 不变。
+
+~/.paseo/kit-state.json 以 0600 原子写入版本、commit、仓库路径、安装参数、托管清单与最近 5 条历史；journal 保存 previousState 与每项原始配置/软链，精确回滚不覆盖无关宿主改动。
+
+外部技能按 repoHash16-commit12 内容寻址缓存。detached HEAD 与全部所需 SKILL.md 验证通过后零网络复用，否则临时 clone、校验后原子发布。
+
+upgrade.py：check / plan 默认只读；--to 的预览使用 git show，不切工作区。apply 在切目标前检查干净仓库，运行目标测试，继承状态参数，事务安装并强制终验；失败恢复配置、软链、状态和 Git ref。repair 原地重链，rollback 选择最近可回退 journal。清理保留历史依赖闭包，避免删掉回滚所需备份与缓存。
+
+历史架构保留在 DESIGN_v2.5.md。
+
+## 主控消息投递
+
+Worker 执行中，新增约束/纠偏直接影响当前正在写的文件或方向时立即用 steer 注入当前回合；若随后异常中断/被取消导致 steer 丢失，恢复时补发一次。下一阶段独立任务，或不应打扰当前即将收尾的回合，用默认 queue。Worker 明显走偏、改错范围或正在跑耗时错误命令，立即 interrupt 止损。

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 
@@ -20,8 +21,7 @@ from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json,
 
 SKILL_ROOTS = {"codex": ".codex/skills", "antigravity": ".gemini/config/skills",
                "grok": ".grok/skills"}
-ACP_MODE_PRIORITIES = {"kit_fast_worker_hydrogen": ["default", "auto", "accept-edits"],
-                       "kit_planner_gemini": ["plan", "default", "auto"]}
+ACP_MODE_PRIORITIES = {"kit_fast_worker_hydrogen": ["default", "auto", "accept-edits"]}
 FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
               "after_profiles_write", "after_reload2", "after_skills_link")
 
@@ -159,30 +159,65 @@ def make_parents(directory, journal, journal_path):
         path.mkdir()
 
 
-def download_external(skills, destination):
-    """Materialize locked sources inside this transaction's private receipt area."""
-    result = {}
-    repos = {}
+def cache_path(home, skill):
+    digest = hashlib.sha256(skill["repo"].encode("utf-8")).hexdigest()
+    return home / "kit-cache" / "external" / f"{digest[:16]}-{skill['pinnedCommit'][:12]}"
+
+
+def cache_valid(path, skills):
+    if not path.is_dir():
+        return False
+    try:
+        head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=30)
+        branch = subprocess.run(["git", "-C", str(path), "symbolic-ref", "-q", "HEAD"],
+                                capture_output=True, timeout=30)
+        return (head.returncode == 0 and head.stdout.strip() == skills[0]["pinnedCommit"]
+                and branch.returncode == 1 and all(
+                    (path / s["skillSubdir"]).resolve().is_relative_to(path.resolve())
+                    and (path / s["skillSubdir"] / "SKILL.md").is_file() for s in skills))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def download_external(skills, home):
+    """Validate each shared immutable checkout before reuse or atomic publication."""
+    groups = {}
     for skill in skills:
-        key = (skill["repo"], skill["pinnedCommit"])
-        if key not in repos:
-            digest = hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()[:16]
-            checkout = destination / "_repos" / digest
+        groups.setdefault((skill["repo"], skill["pinnedCommit"]), []).append(skill)
+    result = {}
+    for (repo, commit), group in groups.items():
+        checkout = cache_path(home, group[0])
+        if not cache_valid(checkout, group):
             checkout.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            for arguments in (["git", "clone", "--no-checkout", "--", key[0], str(checkout)],
-                              ["git", "-C", str(checkout), "checkout", "--detach", key[1]]):
-                try:
-                    completed = subprocess.run(arguments, capture_output=True, timeout=180)
-                except (OSError, subprocess.TimeoutExpired) as error:
-                    raise KitError("EXTERNAL_FETCH_UNAVAILABLE") from error
-                if completed.returncode:
-                    raise KitError("EXTERNAL_FETCH_FAILED")
-            repos[key] = checkout
-        checkout = repos[key]
-        source = (checkout / skill["skillSubdir"]).resolve()
-        if not source.is_relative_to(checkout.resolve()) or not (source / "SKILL.md").is_file():
-            raise KitError("EXTERNAL_SKILL_SUBDIR_INVALID")
-        result[skill["name"]] = source
+            temporary = Path(tempfile.mkdtemp(prefix=".fetch-", dir=checkout.parent))
+            try:
+                for arguments in (["git", "clone", "--no-checkout", "--", repo, str(temporary)],
+                                  ["git", "-C", str(temporary), "checkout", "--detach", commit]):
+                    try:
+                        completed = subprocess.run(arguments, capture_output=True, timeout=180)
+                    except (OSError, subprocess.TimeoutExpired) as error:
+                        raise KitError("EXTERNAL_FETCH_UNAVAILABLE") from error
+                    if completed.returncode:
+                        raise KitError("EXTERNAL_FETCH_FAILED")
+                if not cache_valid(temporary, group):
+                    raise KitError("EXTERNAL_SKILL_SUBDIR_INVALID")
+                if checkout.exists():
+                    # Keep the invalid checkout until the replacement is validated.
+                    displaced = temporary.parent / (temporary.name + ".old")
+                    os.replace(checkout, displaced)
+                    try:
+                        os.replace(temporary, checkout)
+                    except OSError:
+                        os.replace(displaced, checkout)
+                        raise
+                    shutil.rmtree(displaced)
+                else:
+                    os.replace(temporary, checkout)
+            finally:
+                if temporary.exists():
+                    shutil.rmtree(temporary)
+        result.update({s["name"]: (checkout / s["skillSubdir"]).resolve() for s in group})
     return result
 
 
@@ -198,12 +233,38 @@ def install(args):
     skills = {name: ROOT / "skills" / name for name in local}
     if any(not (source / "SKILL.md").is_file() for source in skills.values()):
         raise KitError("LOCAL_SKILL_MISSING")
-    owned_roots = [home / "kit-receipts"]
+    lock = read_json(args.lock_file)
+    state_path = home / "kit-state.json"
+    previous_state = read_json(state_path) if state_path.exists() else None
+    managed = (previous_state or {}).get("managed", {})
+    owned_roots = [home / "kit-receipts", home / "kit-cache"]
+    if (previous_state or {}).get("repoPath"):
+        owned_roots.append(Path(previous_state["repoPath"]))
+    if previous_state is None:
+        for path in sorted((home / "kit-receipts").glob("*.journal.json"), reverse=True):
+            old_journal = read_json(path)
+            if old_journal.get("status") != "rolled_back":
+                if old_journal.get("probeScript"):
+                    owned_roots.append(Path(old_journal["probeScript"]).parents[1])
+                break
     links = link_plan(home_dir, skills, owned_roots)
     remove_ids = {part.strip() for part in args.remove_profile_ids.split(",") if part.strip()}
+    deprecated_ids = set(lock.get("deprecatedProfileIds", []))
+    current_ids = {p["id"] for p in templates}
+    remove_ids.update(deprecated_ids)
+    remove_ids.update(i for i in managed.get("profileIds", []) if i.startswith("kit_") and i not in current_ids)
+    obsolete = set(lock.get("deprecatedSkills", []))
+    obsolete.update(set(managed.get("localSkills", []) + managed.get("externalSkills", []))
+                    - set(skills) - {s["name"] for s in external})
+    for item in link_plan(home_dir, {n: ROOT / "skills" / n for n in obsolete}, owned_roots):
+        if item["status"] == "linked" and item["previous"]["kind"] == "symlink":
+            item["action"] = "unlink"
+            links.append(item)
     core_ready = shutil.which("agy") is not None
     receipt = {"ok": True, "status": "ready" if core_ready else "CORE_NOT_READY",
                "paseoHome": str(home), "packs": names, "coreReady": core_ready,
+               "externalSkillsEnabled": args.install_external_skills,
+               "disableAutoArchive": args.disable_auto_archive,
                "injectIntoAgents": config.get("daemon", {}).get("mcp", {}).get("injectIntoAgents"),
                "providers": list(workers), "profiles": [{"id": p["id"], "status": "pending_probe"} for p in templates],
                "skills": [{k: item[k] for k in ("cli", "skill", "path", "status")} for item in links]}
@@ -214,6 +275,7 @@ def install(args):
                        disableAutoArchive=args.disable_auto_archive)
         return receipt
 
+    deprecated_providers = set(lock.get("deprecatedProviders", []))
     old_providers = config.get("agents", {}).get("providers", {})
     for worker, parent in (("antigravity-worker", "antigravity"), ("grok-worker", "grok")):
         environment = old_providers.get(parent, {}).get("env")
@@ -243,8 +305,8 @@ def install(args):
     private_json(backup, config)
     journal = {"format": 1, "status": "prepared", "paseoHome": str(home),
                "paseoBin": args.paseo_bin, "probeScript": str(Path(args.probe_script).resolve()),
-               "backup": str(backup), "owned": {
-                   "providers": {key: snapshot(old_providers, key) for key in workers},
+               "backup": str(backup), "previousState": snapshot({"state": previous_state} if previous_state is not None else {}, "state"), "owned": {
+                   "providers": {key: snapshot(old_providers, key) for key in set(workers) | deprecated_providers},
                    "autoArchive": snapshot(config.get("daemon", {}), "autoArchiveAfterMerge")
                    if args.disable_auto_archive else None,
                    "profiles": {"present": "agentProfiles" in config.get("daemon", {}), "ids": sorted(ids),
@@ -265,7 +327,10 @@ def install(args):
     try:
         fail_at("after_backup")
         stage("writing_providers", providers_started=True)
-        config.setdefault("agents", {}).setdefault("providers", {}).update(workers)
+        provider_config = config.setdefault("agents", {}).setdefault("providers", {})
+        for key in deprecated_providers - workers.keys():
+            provider_config.pop(key, None)
+        provider_config.update(workers)
         validated_write(config_path, config, args.probe_script)
         fail_at("after_providers_write")
         stage("reloading_providers")
@@ -318,7 +383,7 @@ def install(args):
         receipt["daemonReachable"] = effective.get("daemonReachable", False)
         if external:
             stage("fetching_external_skills")
-            sources = download_external(external, directory / (stamp + ".external"))
+            sources = download_external(external, home)
             journal["links"].extend(link_plan(home_dir, sources, owned_roots))
         stage("linking_skills")
         for item in journal["links"]:
@@ -330,12 +395,35 @@ def install(args):
             private_json(journal_path, journal)
             if path.is_symlink():
                 path.unlink()
-            path.symlink_to(item["target"], target_is_directory=True)
+            if item.get("action") != "unlink":
+                path.symlink_to(item["target"], target_is_directory=True)
         fail_at("after_skills_link")
         receipt["skills"] = [{key: item[key] for key in ("cli", "skill", "path", "status")}
                               for item in journal["links"]]
         if core_ready and any(p["status"] == "pending_enable" for p in receipt["profiles"]):
             receipt["status"] = "pending_enable"
+        commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                capture_output=True, text=True).stdout.strip() if shutil.which("git") else None
+        history = list((previous_state or {}).get("history", []))
+        history.append({"journal": str(journal_path), "receipt": str(receipt_path),
+                        "backup": str(backup), "kitVersion": lock["kitVersion"], "kitCommit": commit})
+        state = {"format": 1, "kitVersion": lock["kitVersion"], "kitCommit": commit,
+                 "repoPath": str(ROOT), "paseoHome": str(home), "homeDir": str(home_dir),
+                 "packs": names, "externalSkillsEnabled": args.install_external_skills,
+                 "disableAutoArchive": args.disable_auto_archive,
+                 "keepExistingProfiles": args.keep_existing_profiles,
+                 "managed": {"providers": list(workers), "profileIds": [p["id"] for p in templates],
+                             "localSkills": local, "externalSkills": [s["name"] for s in external]},
+                 "history": history[-5:]}
+        stage("writing_state", state_started=True)
+        private_json(state_path, state)
+        if getattr(args, "verify", False):
+            from verify_setup import verify
+            check_args = copy.copy(args)
+            check_args.check_external_skills = args.install_external_skills
+            receipt["verification"] = verify(check_args)
+            if not receipt["verification"]["ok"]:
+                raise KitError("POST_VERIFY_FAILED")
         stage("installed")
         private_json(receipt_path, receipt)
         return receipt
@@ -369,6 +457,7 @@ def parser():
     result.add_argument("--probe-script", default=str(DEFAULT_PROBE))
     result.add_argument("--dry-run", action="store_true")
     result.add_argument("--simulate-fail-at", choices=FAIL_STEPS)
+    result.add_argument("--verify", action="store_true")
     result.add_argument("--no-auto-rollback", action="store_true")
     result.add_argument("--json", action="store_true")
     return result

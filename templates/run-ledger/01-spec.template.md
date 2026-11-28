@@ -1,8 +1,13 @@
 # 01 · 需求与规格冻结（SPEC）
 
 - **任务标识**：`YYYYMMDD-<task-slug>`
-- **任务档位**：`Quick` | `Standard` | `Deep`
+- **任务档位**：`L1` | `L2` | `L3`
 - **挂载领域包**：`core`（按需加 `research` / `frontend` / `docs`）
+
+- **l3UserApproved**：`false`（L3 启动前须明示同意）
+- **baseSha**：
+- **branch**：`<type>/<short-slug>`
+- **useWorktree**：`false`（仅四种隔离场景开启）
 
 ## 1. 目标与背景
 - 要解决的核心问题：

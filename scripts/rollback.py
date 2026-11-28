@@ -180,6 +180,8 @@ def rollback_from_journal(journal_path, *, no_reload=False, paseo_bin=None, prob
                 path.unlink()
                 if previous["kind"] == "symlink":
                     path.symlink_to(previous["target"], target_is_directory=True)
+            elif item.get("action") == "unlink" and not path.exists():
+                path.symlink_to(item["previous"]["target"], target_is_directory=True)
             elif path.exists() or item["previous"]["kind"] == "symlink":
                 # An operator replaced our link with an entity. Preserve it and report failure.
                 conflicts.append(str(path))
@@ -189,6 +191,12 @@ def rollback_from_journal(journal_path, *, no_reload=False, paseo_bin=None, prob
                 path.rmdir()
         if conflicts:
             raise KitError("ROLLBACK_LINK_CONFLICT")
+        if journal.get("state_started"):
+            previous = journal["previousState"]
+            if previous["present"]:
+                private_json(home / "kit-state.json", previous["value"])
+            else:
+                (home / "kit-state.json").unlink(missing_ok=True)
         if not no_reload:
             reload_daemon(home, paseo_bin)
         actual = read_json(config_path) if config_path.exists() else {}

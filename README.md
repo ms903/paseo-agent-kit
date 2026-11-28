@@ -4,7 +4,7 @@
 
 ## 核心特点
 
-- **纯通用编排核心（`--packs core`）**：不绑定 Git 仓库、不绑定科研或浏览器，内置三档任务分级（`Quick / Standard / Deep`）、双门禁与四类停机红线、候选冻结对象独立验收、2 轮返工熔断、Subagent 归档与 Worktree 5 步安全收尾，以及**自主重命名 Session 与 Paseo Workspace**。
+- **纯通用编排核心（`--packs core`）**：不绑定 Git 仓库、不绑定科研或浏览器，内置三档任务分级（`L1 Fast / L2 Lite / L3 Heavy`）、L3 用户强同意门禁与四类停机红线、候选冻结对象独立验收、2 轮返工熔断、Subagent 归档与 Worktree 5 步安全收尾，以及**自主重命名 Session 与 Paseo Workspace**。
 - **异构互补与成本倾斜**：
   - 主控：`Gemini 4 Neon (xhigh)`（备 `Carbon high`）—— 负责自然沟通、意图理解、方案仲裁、降噪翻译与收尾统筹；
   - 工程与独立验收主力：`GPT-6.1 Sol`（编码 `high`，规划与验收 `xhigh`，难活可拉 `max`）；
@@ -43,3 +43,23 @@ python3 scripts/verify_setup.py
 # 按事务日志精准回滚某次安装
 python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```
+
+## v1.1.0 升级与修复
+
+现在有 **8 个角色 Profile**：Orchestrator、Orchestrator-Carbon、Developer、Validator、Fast-Worker、Planner-GPT、Specialist-Astra、Researcher-Grok。Planner-Gemini 自动退役清理，回滚可恢复；宿主自定义 Profile 保留。L1 单轻量 Worker、主控直验；L2 单 Developer，Planner-GPT 与 Validator 按需启用；L3 必须先取得用户明示同意，单 Planner-GPT 挑刺。所有思考档位不变，worktree 默认不开。
+
+```bash
+# 看状态与升级差异：默认严格只读，不切换 checkout
+python3 scripts/upgrade.py --check --json
+python3 scripts/upgrade.py --plan --to v1.1.0 --json
+# 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
+python3 scripts/upgrade.py --apply --to v1.1.0 --no-fetch
+# 仓库搬迁后修复软链；已有缓存直接复用
+python3 scripts/upgrade.py --repair
+# 回退最近一次成功安装/升级
+python3 scripts/upgrade.py --rollback
+```
+
+`--packs`、`--install-external-skills`、`--disable-auto-archive` 显式值优先于状态账本；对应 `--no-install-external-skills` / `--no-disable-auto-archive` 可关闭。`--skip-tests` 跳过升级前测试，终验仍强制执行。`--keep-history 5` 控制历史清理，保留日志引用的备份和缓存不会被删除。`--fetch` 是显式网络操作，会写 Git 元数据；不带它的 check/plan 严格零写盘。新安装可加 `install.py --verify` 在终验失败时自动回滚。
+
+状态账本 `~/.paseo/kit-state.json` 和事务记录均为 0600；缓存位于 `~/.paseo/kit-cache/external/<repoHash16>-<commit12>/`。无账本的 v1.0.0 从最新成功收据或已有配置推断。真机执行前先审阅脱敏计划，不输出配置原文或环境变量。

@@ -1,7 +1,9 @@
 {
   "taskSlug": "YYYYMMDD-example-task",
-  "tier": "Standard",
-  "packs": ["core"],
+  "tier": "L2",
+  "packs": [
+    "core"
+  ],
   "primaryWorkspaceId": "wks_xxx",
   "approvedPlanRev": "rev-1",
   "status": "planning",
@@ -9,5 +11,9 @@
   "tasks": [],
   "activeAgents": [],
   "heartbeats": [],
-  "evidenceDir": "evidence/"
+  "evidenceDir": "evidence/",
+  "l3UserApproved": false,
+  "baseSha": "",
+  "branch": "",
+  "useWorktree": false
 }
