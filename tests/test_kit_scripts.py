@@ -262,6 +262,28 @@ else: sys.exit(3)
         self.assertEqual(receipt["error"], "EXTERNAL_SKILL_NOT_LOCKED")
         self.assertEqual(before, tree_snapshot(self.root))
 
+    def test_invalid_local_and_external_skill_names_rejected_before_any_write(self):
+        lock_path = self.root / "invalid-name-kit.lock.json"
+        invalid_names = ("../../escaped-link", "/tmp/abs", "a/b", ".", "..", "a\\b",
+                         "", " leading", "trailing ", None, 7, ["skill"], {"name": "skill"})
+        for field in ("localSkills", "externalSkills"):
+            for name in invalid_names:
+                with self.subTest(field=field, name=name):
+                    lock = json.loads((ROOT / "kit.lock.json").read_text())
+                    if field == "localSkills":
+                        lock["packs"]["core"][field] = [name]
+                    else:
+                        lock["packs"]["core"][field][0]["name"] = name
+                    write_json(lock_path, lock)
+                    before = tree_snapshot(self.root)
+                    for script, flags in (("install.py", ()),
+                                          ("install.py", ("--install-external-skills",)),
+                                          ("verify_setup.py", ("--check-external-skills",))):
+                        receipt = self.run_script(script, "--lock-file", lock_path, *flags, expected=1)
+                        self.assertFalse(receipt["ok"])
+                        self.assertEqual(receipt["error"], "INVALID_SKILL_NAME")
+                        self.assertEqual(before, tree_snapshot(self.root))
+
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
         self.assertEqual(lock["kitVersion"], "1.0.0")

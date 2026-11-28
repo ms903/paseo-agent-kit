@@ -26,12 +26,25 @@ FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_p
               "after_profiles_write", "after_reload2", "after_skills_link")
 
 
+def validate_skill_name(name):
+    if (not isinstance(name, str) or not name or name != name.strip()
+            or "/" in name or "\\" in name or name in (".", "..")
+            or Path(name).is_absolute() or Path(name).parts != (name,)):
+        raise KitError("INVALID_SKILL_NAME")
+
+
 def selected_packs(csv, lock_path=None):
     lock = read_json(lock_path if lock_path is not None else ROOT / "kit.lock.json")
     names = list(dict.fromkeys(part.strip() for part in csv.split(",") if part.strip()))
     if not names or any(name not in lock["packs"] for name in names):
         raise KitError("INVALID_PACKS")
-    return names, [lock["packs"][name] for name in names]
+    packs = [lock["packs"][name] for name in names]
+    for pack in packs:
+        for name in pack["localSkills"]:
+            validate_skill_name(name)
+        for skill in pack["externalSkills"]:
+            validate_skill_name(skill.get("name"))
+    return names, packs
 
 
 def locked_external(packs, enabled):
@@ -49,6 +62,8 @@ def locked_external(packs, enabled):
 
 
 def link_plan(home, skills, owned_roots=None):
+    for name in skills:
+        validate_skill_name(name)
     roots = [root.resolve() for root in (ROOT, *(owned_roots or ()))]
     plan = []
     for cli, relative in SKILL_ROOTS.items():
