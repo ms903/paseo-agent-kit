@@ -264,7 +264,7 @@ else: sys.exit(3)
 
     def test_invalid_local_and_external_skill_names_rejected_before_any_write(self):
         lock_path = self.root / "invalid-name-kit.lock.json"
-        invalid_names = ("../../escaped-link", "/tmp/abs", "a/b", ".", "..", "a\\b",
+        invalid_names = ("../../escaped-link", "/tmp/abs", "a/b", ".", "..", "a\\b", "nul\x00name",
                          "", " leading", "trailing ", None, 7, ["skill"], {"name": "skill"})
         for field in ("localSkills", "externalSkills"):
             for name in invalid_names:

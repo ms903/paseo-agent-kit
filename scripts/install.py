@@ -28,7 +28,7 @@ FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_p
 
 def validate_skill_name(name):
     if (not isinstance(name, str) or not name or name != name.strip()
-            or "/" in name or "\\" in name or name in (".", "..")
+            or "/" in name or "\\" in name or "\x00" in name or name in (".", "..")
             or Path(name).is_absolute() or Path(name).parts != (name,)):
         raise KitError("INVALID_SKILL_NAME")
 
@@ -54,7 +54,7 @@ def locked_external(packs, enabled):
     for skill in skills:
         commit, subdir = skill.get("pinnedCommit"), skill.get("skillSubdir")
         if (not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit)
-                or not isinstance(subdir, str) or not subdir.strip()
+                or not isinstance(subdir, str) or not subdir.strip() or "\x00" in subdir
                 or Path(subdir).is_absolute() or ".." in Path(subdir).parts
                 or skill.get("lockStatus") != "pinned"):
             raise KitError("EXTERNAL_SKILL_NOT_LOCKED")
