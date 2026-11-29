@@ -27,7 +27,7 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
 
 ## 2. 自主命名 Session 与 Workspace
 
-- **Workspace（严格使用 `rename_workspace({ workspaceId, title })`）**：新建专用 worktree/workspace 时直接设清晰 `title`（6–18 字）；已有 workspace **默认保留已有显式 `title`**，仅当本任务明确拥有该 workspace 且当前显式 `title` 为空（`null`），或用户明确要求时才补名/改名。跨会话恢复一律从 `state.json` 读 `workspaceId`。**防侧边栏空壳项目污染铁律**：为 Validator（`/tmp/paseo-verify-...`）或 Researcher-Grok（独立空目录）调用 `create_workspace(isolation: "local", path: "/tmp/...")` 时，**必须显式传入当前已有项目的 `projectId`（从 `list_workspaces` 获取）并配合 `background: true`**，避免 Paseo 0.18.1 自动在侧边栏注册新的顶层 Project 并在 `archive_workspace` 后残留空壳。
+- **Workspace（严格使用 `rename_workspace({ workspaceId, title })`）**：新建专用 worktree/workspace 时直接设清晰 `title`（6–18 字）；已有 workspace **默认保留已有显式 `title`**，仅当本任务明确拥有该 workspace 且当前显式 `title` 为空（`null`），或用户明确要求时才补名/改名。跨会话恢复一律从 `state.json` 读 `workspaceId`。**防侧边栏空壳项目污染铁律**：为 Validator（`/tmp/paseo-verify-...`）或 Researcher-Grok（独立空目录）调用 `create_workspace(isolation: "local", path: "/tmp/...")` 时，必须显式传入当前已有项目的 `projectId`（从 `list_workspaces` 获取），避免 Paseo 0.18.1 自动在侧边栏注册新的顶层 Project 并在 `archive_workspace` 后残留空壳；**默认省略 `background`（不要传 `background: true`，含临时 workspace 及其子 Agent）**，确保用户在界面与 subagent 栏能实时看到运行中的子 Agent（仅用户明确要求后台静默时才传 `background: true`）。
 - **Session（`update_agent({ agentId, name })`）**：读 `$PASEO_AGENT_ID` 定位自身（缺失则静默跳过）；在主题确立与关键阶段转换（如 `(待确认)` / `(长任务监控中)` / `(待收尾)`）优先更新自己的 Session 名；派生子 Agent 统一加角色前缀（`[Plan-GPT]` / `[Dev]` / `[Verify]` / `[Research]`）。
 
 ## 3. 持久化黑板与单一权威计划（`plan_rev`）

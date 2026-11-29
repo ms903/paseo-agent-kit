@@ -286,7 +286,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.1.0")
+        self.assertEqual(lock["kitVersion"], "1.1.1")
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -778,7 +778,7 @@ export async function connectToDaemon(options) {
         self.assertEqual(result["status"], "upgraded")
         state_path = self.paseo_home / "kit-state.json"
         state = json.loads(state_path.read_text())
-        self.assertEqual(state["kitVersion"], "1.1.0")
+        self.assertEqual(state["kitVersion"], "1.1.1")
         self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
         self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
@@ -800,7 +800,7 @@ export async function connectToDaemon(options) {
             before = tree_snapshot(self.root)
             repo_before = tree_snapshot(ROOT)
             result = self.run_script("upgrade.py", *flags)
-            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.1.0")
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.1.1")
             self.assertEqual(before, tree_snapshot(self.root))
             self.assertEqual(repo_before, tree_snapshot(ROOT))
 

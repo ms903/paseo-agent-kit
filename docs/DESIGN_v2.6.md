@@ -35,3 +35,7 @@ upgrade.py：check / plan 默认只读；--to 的预览使用 git show，不切�
 ## 主控消息投递
 
 Worker 执行中，新增约束/纠偏直接影响当前正在写的文件或方向时立即用 steer 注入当前回合；若随后异常中断/被取消导致 steer 丢失，恢复时补发一次。下一阶段独立任务，或不应打扰当前即将收尾的回合，用默认 queue。Worker 明显走偏、改错范围或正在跑耗时错误命令，立即 interrupt 止损。
+
+## 临时子 Agent 前台可见（v1.1.1）
+
+Paseo 0.18.1 只要传入已有项目的 `projectId` 即可避免侧边栏空壳项目。因此临时 Validator/Researcher workspace 与子 Agent 默认省略 `background`（不传 `background: true`），保持界面和 subagent 栏实时可见，归档后自然收起。仅用户明确要求后台静默时才启用 `background: true`。

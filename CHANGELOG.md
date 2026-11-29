@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.1 — 2026-11-29
+
+- 临时 Validator/Researcher workspace 仅保留必传 `projectId` 防侧边栏空壳项目，移除默认 `background: true`，修复运行中子 Agent 在界面与 subagent 栏不可见的问题；仅用户明确要求后台静默时才启用 `background: true`。
+
 ## v1.1.0 — 2026-11-28
 
 - L1/Fast 单 Worker、主控直验；L2/Lite 单 Developer，Planner-GPT 与 Validator 均按任务按需启用；L3/Heavy 须用户明示同意，单 Planner-GPT ≤150 行挑刺。
