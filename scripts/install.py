@@ -21,7 +21,10 @@ from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json,
 
 SKILL_ROOTS = {"codex": ".codex/skills", "antigravity": ".gemini/config/skills",
                "grok": ".grok/skills"}
-ACP_MODE_PRIORITIES = {"kit_fast_worker_hydrogen": ["default", "auto", "accept-edits"]}
+ACP_MODE_PRIORITIES = {
+    "kit_fast_worker_hydrogen": ["default", "auto", "accept-edits"],
+    "kit_frontend_gemini": ["accept-edits", "default", "auto"],
+}
 FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
               "after_profiles_write", "after_reload2", "after_skills_link")
 

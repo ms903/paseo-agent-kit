@@ -1,9 +1,9 @@
-# v2.6 · paseo-agent-kit v1.1.0
+# v2.6 · paseo-agent-kit v1.2.0
 
 ## 少开会话，不降思考档位
 
-L1 · Fast（默认快跑）：1–3 文件小修/配置/脚本/文档/小 Bug，主控精准定位文件与行号，直接派 1 个 Fast-Worker 或 Developer；主控不写代码。免 Planner、黑板文件、worktree 与独立 Validator 会话，主控审 git diff + 复跑测试闭环。
-L2 · Lite（常规弹性）：主控读关键代码写 ≤1 屏紧凑计划；Planner-GPT 按任务按需启用，有真实设计分歧、接口边界不明显或较高回归风险时派 1 个做 ≤150 行精简挑刺，清晰则免。派 1 个 Developer 附精准上下文包执行。Validator 按任务决定：核心逻辑、安全/数据边界、缺完备自动化测试、较高回归风险或首轮返工则派独立 Validator 隔离实测；边界清晰、测试充分且低风险则主控审 git diff + 复跑测试闭环。
+L1 · Fast（默认快跑）：1–3 文件小修/配置/脚本/文档/小 Bug，主控精准定位文件与行号，直接按领域路由派 1 个 Fast-Worker、Frontend-Gemini 或 Developer；主控不写代码。免 Planner、黑板文件、worktree 与独立 Validator 会话，主控审 git diff + 复跑测试闭环。
+L2 · Lite（常规弹性）：主控读关键代码写 ≤1 屏紧凑计划；Planner-GPT 按任务按需启用，有真实设计分歧、接口边界不明显或较高回归风险时派 1 个做 ≤150 行精简挑刺，清晰则免。按领域路由派 1 个 Frontend-Gemini 或 Developer 附精准上下文包执行。Validator 按任务决定：核心逻辑、安全/数据边界、缺完备自动化测试、较高回归风险或首轮返工则派独立 Validator 隔离实测；边界清晰、测试充分且低风险则主控审 git diff + 复跑测试闭环。
 L3 · Heavy：高风险核心架构重构、难回滚变更、重大技术路线分歧或关键实验。启动前强制先向用户给出“L2 轻快 vs L3 重型（多出的步骤与预计耗时）”对比，等用户明示同意才启动，记 l3UserApproved=true。完整黑板（01-spec.md + plan_rev 权威计划），按需 worktree 隔离；主控(Gemini)起草紧凑方案 + 1 个 Planner-GPT 精简挑刺（≤150 行，只指真实隐患与更简路径，禁长篇论文）→ 执行 → 独立 Validator 隔离实测。
 所有 Profile 的 thinkingOptionId 保持不变，提速靠减少会话与上下文，不降思考档位。
 
@@ -22,7 +22,7 @@ L2/L3 一律从最新基线切 <type>/<short-slug> 分支，严禁在 main/maste
 Worktree 禁 editable install 指回主仓，唯一产物外置；归档前查 list_workspaces(includeBackground: true) 与 git worktree list。
 ## 状态账本与升级流水线
 
-8 个 Profile；退役 kit_planner_gemini，保留三个 paseoTools.enabled=false 的 Worker Provider。外部 10 个技能锁定 SHA 不变。
+9 个角色 Profile（新增 Frontend-Gemini）；退役 kit_planner_gemini，保留三个 paseoTools.enabled=false 的 Worker Provider。外部 10 个技能锁定 SHA 不变。
 
 ~/.paseo/kit-state.json 以 0600 原子写入版本、commit、仓库路径、安装参数、托管清单与最近 5 条历史；journal 保存 previousState 与每项原始配置/软链，精确回滚不覆盖无关宿主改动。
 
@@ -43,3 +43,15 @@ Paseo 0.18.1 只要传入已有项目的 `projectId` 即可避免侧边栏空壳
 ## antigravity-accounts 隔离目录技能兼容（v1.1.2）
 
 安装时为已有的非软链 `kit-home` 目录建立 `.gemini/config/skills` 软链，指向宿主全局技能目录，供隔离 Antigravity 会话读取全部 Kit Skills 与已安装的外部技能（含 `pptx`）。保持 `kit-home` 与 `.gemini` 的原有权限，新建父目录使用 `0700`，保留用户实体目录和第三方外部软链。自检报告各账号缺失技能，升级检查只读报告断链，repair 与事务回滚复用安装日志完成修复和撤销。
+
+## 前端与审美硬路由（v1.2.0）
+
+审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity-worker/gemini-4-neon-xhigh，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity-worker/gemini-4-carbon-high（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen-high）。全栈后端 API/数据/算法归 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity-worker 单账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
+
+## Workspace 首轮自主命名修复（v1.2.0）
+
+Paseo 0.18.1 会把截断的用户首条提示词写入 workspace.title，title 几乎不为 null；旧规则仅在 null 时改名，导致自主命名失效。
+
+新建专用 workspace 时 create_workspace 直接传 6–18 字清晰 title。已有当前 workspace 在首轮确立主题时，只要 title 为空（null），或明显是 Paseo 自动截断的用户首句原始提示词（口语提问/指令长句、末尾截断、与本轮首条消息前段重合），或属于本任务新建/独占工作区且标题仍是旧占位名，必须立即调用 rename_workspace({ title: "<6–18字清晰主题>" })；省略 workspaceId 即改当前 workspace，不等 title == null。唯一保留不覆盖的例外：多任务长期共用的常驻共享工作区，且 title 明显是人工设定的简短常驻名（非用户首句截断），且用户未要求改名。
+
+跨会话恢复从 state.json 读 workspaceId；Session 名优先用 update_agent({ agentId: $PASEO_AGENT_ID, name }) 更新阶段状态。子 Agent 统一加角色前缀（[Frontend] / [Plan-GPT] / [Dev] / [Verify] / [Research]）。

@@ -76,7 +76,7 @@ class KitScriptsTest(unittest.TestCase):
                     option = {"id": profile["thinkingOptionId"]}
                     if option not in model["thinkingOptions"]:
                         model["thinkingOptions"].append(option)
-            modes = ["default", "plan", "auto"] if provider == "antigravity-worker" else ["full-access", "auto-review"]
+            modes = ["default", "accept-edits", "plan", "auto"] if provider == "antigravity-worker" else ["full-access", "auto-review"]
             self.capabilities["providers"].append({"provider": provider, "enabled": True, "status": "ready",
                                                   "modes": [{"id": mode} for mode in modes],
                                                   "models": list(models.values())})
@@ -280,8 +280,12 @@ else: sys.exit(3)
         config = self.config()
         self.assertEqual(config["daemon"]["agentProfiles"][:5], self.old_profiles)
         profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"][5:]}
-        self.assertEqual(len(profiles), 8)
+        self.assertEqual(len(profiles), 9)
         self.assertEqual(profiles["kit_fast_worker_hydrogen"]["modeId"], "default")
+        self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
+        self.assertEqual(profiles["kit_frontend_gemini"]["model"], "gemini-4-neon-xhigh")
+        self.assertEqual(profiles["kit_frontend_gemini"]["thinkingOptionId"], "xhigh")
+        self.assertIs(profiles["kit_frontend_gemini"]["options"]["auto_accept"], False)
         self.assertNotIn("modeId", profiles["kit_researcher_grok"])
         self.assertFalse(config["daemon"]["autoArchiveAfterMerge"])
         providers = config["agents"]["providers"]
@@ -396,7 +400,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.1.2")
+        self.assertEqual(lock["kitVersion"], "1.2.0")
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -543,7 +547,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         write_json(self.config_path, self.original)
         receipt = self.install("--replace-legacy-profiles")
         profiles = self.config()["daemon"]["agentProfiles"]
-        self.assertEqual(len(profiles), 9)
+        self.assertEqual(len(profiles), 10)  # Nine kit profiles plus the preserved custom profile.
         self.assertEqual(profiles[0], custom)
         self.assertFalse(any(p["id"].startswith("legacy-") for p in profiles))
         self.run_script("rollback.py", receipt["journal"])
@@ -574,7 +578,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 receipt = self.run_script("verify_setup.py", expected=1 if missing else 0)
                 self.assertEqual(receipt["ok"], not missing)
                 self.assertEqual(receipt["status"], "CORE_NOT_READY" if missing else "ready")
-                self.assertEqual(len(receipt["kitProfiles"]), 8)
+                self.assertEqual(len(receipt["kitProfiles"]), 9)
                 self.assertTrue(all(p["status"] == "enabled" and p["reasons"] == [] for p in receipt["kitProfiles"]))
                 self.assertEqual(len(receipt["legacyProfiles"]), 5)
                 planner = next(p for p in receipt["kitProfiles"] if p["id"] == "kit_planner_gpt")
@@ -595,7 +599,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         receipt = self.install()
         self.assertEqual(receipt["status"], "pending_enable")
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"]}
-        for name in ("kit_fast_worker_hydrogen", "kit_researcher_grok"):
+        for name in ("kit_fast_worker_hydrogen", "kit_frontend_gemini", "kit_researcher_grok"):
             self.assertNotIn("modeId", profiles[name])
             self.assertEqual(next(p for p in receipt["profiles"] if p["id"] == name)["status"], "pending_enable")
             if name != "kit_researcher_grok":
@@ -606,7 +610,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         baseline = self.config()
         missing = object()
         cases = [(p["id"], ("provider",), "codex", "provider_mismatch") for p in self.templates]
-        for profile_id in ("kit_fast_worker_hydrogen", "kit_researcher_grok"):
+        for profile_id in ("kit_fast_worker_hydrogen", "kit_frontend_gemini", "kit_researcher_grok"):
             cases.extend((profile_id, ("options", "auto_accept"), value, "auto_accept_not_false")
                          for value in (True, 0, missing))
         for profile_id in ("kit_developer_sol61", "kit_validator_sol61", "kit_planner_gpt", "kit_specialist_astra"):
@@ -640,7 +644,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         provider = next(p for p in self.capabilities["providers"] if p["provider"] == "antigravity-worker")
         provider["modes"].append({"id": "full-access"})
         write_json(self.catalog_path, self.capabilities)
-        for profile_id in ("kit_fast_worker_hydrogen",):
+        for profile_id in ("kit_fast_worker_hydrogen", "kit_frontend_gemini"):
             with self.subTest(profile=profile_id):
                 config = copy.deepcopy(baseline)
                 profile = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == profile_id)
@@ -888,13 +892,48 @@ export async function connectToDaemon(options) {
         self.assertEqual(result["status"], "upgraded")
         state_path = self.paseo_home / "kit-state.json"
         state = json.loads(state_path.read_text())
-        self.assertEqual(state["kitVersion"], "1.1.2")
+        self.assertEqual(state["kitVersion"], "1.2.0")
         self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
         self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
         self.run_script("upgrade.py", "--rollback")
         self.assert_original_owned()
         self.assertFalse(state_path.exists())
+
+    def test_v112_eight_profiles_upgrade_adds_frontend_and_rollback_removes_it(self):
+        # Build an isolated v1.1.2 installation with its eight-profile template.
+        repo = self.root / "v112-kit"
+        shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        old_templates = [p for p in self.templates if p["id"] != "kit_frontend_gemini"]
+        self.assertEqual(len(old_templates), 8)
+        write_json(repo / "config/agent-profiles.template.json", old_templates)
+        lock = json.loads((repo / "kit.lock.json").read_text())
+        lock["kitVersion"] = "1.1.2"
+        write_json(repo / "kit.lock.json", lock)
+        command = [sys.executable, "-B", str(repo / "scripts/install.py"), "--packs", "core",
+                   "--keep-existing-profiles", "--paseo-home", str(self.paseo_home),
+                   "--home-dir", str(self.home), "--cwd", str(self.root),
+                   "--paseo-bin", str(self.paseo_bin), "--probe-script", str(self.probe_path), "--json"]
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        old_config = self.config()
+        state_path = self.paseo_home / "kit-state.json"
+        old_state = state_path.read_bytes()
+        self.assertEqual(json.loads(old_state)["kitVersion"], "1.1.2")
+        self.assertEqual(sum(p["id"].startswith("kit_") for p in old_config["daemon"]["agentProfiles"]), 8)
+        plan = self.run_script("upgrade.py", "--plan")
+        self.assertEqual(plan["profiles"]["add"], ["kit_frontend_gemini"])
+        upgraded = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
+        self.assertEqual(upgraded["status"], "upgraded")
+        profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")}
+        self.assertEqual(len(profiles), 9)
+        self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.2.0")
+        self.assertTrue(self.run_script("verify_setup.py")["ok"])
+        self.run_script("upgrade.py", "--rollback")
+        self.assertEqual(self.config(), old_config)
+        self.assertEqual(state_path.read_bytes(), old_state)
+        self.assertNotIn("kit_frontend_gemini", [p["id"] for p in self.config()["daemon"]["agentProfiles"]])
 
     def test_verify_deprecated_profile(self):
         self.install()
@@ -910,7 +949,7 @@ export async function connectToDaemon(options) {
             before = tree_snapshot(self.root)
             repo_before = tree_snapshot(ROOT)
             result = self.run_script("upgrade.py", *flags)
-            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.1.2")
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.2.0")
             self.assertEqual(before, tree_snapshot(self.root))
             self.assertEqual(repo_before, tree_snapshot(ROOT))
 

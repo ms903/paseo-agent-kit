@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.0 — 2026-11-29
+
+- 新增 Frontend-Gemini，共 9 个角色 Profile；前端与审美一律派 Gemini（常规 neon xhigh / 重要 carbon high / 轻量 hydrogen high），禁止 GPT 承接视觉实现或审美裁决；全栈后端归 Developer，前端纯非视觉逻辑与测试由主控按耦合度灵活分配。单账号配额阻塞如实报 BLOCKED，不降级回 GPT。
+- Frontend-Gemini 使用通用 ACP，auto_accept=false，安装时优先实测选择 accept-edits；安装、自检及升级/回滚测试覆盖新增角色。
+- 修复 Workspace 自主改名：首轮确立主题即识别并替换 Paseo 自动截断的用户首句标题，不再等待 title 为 null；保留长期共享区人工简短常驻名。
+
 ## v1.1.2 — 2026-11-29
 
 - 自动为 `antigravity-accounts` 隔离账号建立 `kit-home/.gemini/config/skills` 全局技能软链，并纳入自检、修复与回滚，解决 Antigravity 会话看不到 `pptx` 及全部 Kit Skills 的问题；保留隔离目录权限和用户已有目录、外部软链。

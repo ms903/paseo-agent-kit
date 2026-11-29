@@ -15,8 +15,8 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
 
 | 档位 | 适用场景 | 需求对齐（按需，不设死板轮数） | 规划与验收路径 |
 |---|---|---|---|
-| **L1 · Fast（默认）** | 1–3 文件小修/配置/脚本/文档/小 Bug | 精确定位后直接派 1 个 Fast-Worker 或 Developer | 主控不写代码；免 Planner、黑板、worktree、独立 Validator；主控审 diff + 复跑测试 |
-| **L2 · Lite** | 常规多文件功能/重构 | 主控 ≤1 屏紧凑计划，Planner-GPT 按需 ≤150 行挑刺，派 1 个 Developer | Validator 按任务启用；清晰、测试充分且低风险则主控审 diff + 复跑测试 |
+| **L1 · Fast（默认）** | 1–3 文件小修/配置/脚本/文档/小 Bug | 精确定位后直接按领域路由派 1 个 Fast-Worker、Frontend-Gemini 或 Developer | 主控不写代码；免 Planner、黑板、worktree、独立 Validator；主控审 diff + 复跑测试 |
+| **L2 · Lite** | 常规多文件功能/重构 | 主控 ≤1 屏紧凑计划，Planner-GPT 按需 ≤150 行挑刺，按领域路由派 1 个 Frontend-Gemini 或 Developer | Validator 按任务启用；清晰、测试充分且低风险则主控审 diff + 复跑测试 |
 | **L3 · Heavy** | 高风险核心架构、难回滚变更、重大路线分歧、关键实验 | 先给 L2 vs L3 的额外步骤与预计耗时，等用户明示同意 | 主控 Gemini 起草 + 单 Planner-GPT ≤150 行挑刺 → 执行 → 独立 Validator 隔离实测 |
 
 - **L2 何时加人**：真实设计分歧、接口边界不明显或较高回归风险时启用 Planner-GPT；核心逻辑、安全/数据边界、缺完备自动化测试、较高回归风险或首轮返工时启用独立 Validator。
@@ -25,10 +25,14 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
 
 只读探索可优先利用 Antigravity 内置轻量 research 子代理（免 Paseo 冷启动）。外部 Worker 必须附精准上下文包：精确路径+行号、相关调用者、不变量、可写范围、plan_rev、测试命令、停止条件、回报与输出预算；禁止让 Worker 从头通读全仓。实现回报只给改动、证据与实际阻碍，完整日志落盘不灌会话。
 
+### 审美与前端硬路由
+
+审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity-worker/gemini-4-neon-xhigh，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity-worker/gemini-4-carbon-high（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen-high）。全栈后端 API/数据/算法归 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity-worker 单账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
+
 ## 2. 自主命名 Session 与 Workspace
 
-- **Workspace（严格使用 `rename_workspace({ workspaceId, title })`）**：新建专用 worktree/workspace 时直接设清晰 `title`（6–18 字）；已有 workspace **默认保留已有显式 `title`**，仅当本任务明确拥有该 workspace 且当前显式 `title` 为空（`null`），或用户明确要求时才补名/改名。跨会话恢复一律从 `state.json` 读 `workspaceId`。**防侧边栏空壳项目污染铁律**：为 Validator（`/tmp/paseo-verify-...`）或 Researcher-Grok（独立空目录）调用 `create_workspace(isolation: "local", path: "/tmp/...")` 时，必须显式传入当前已有项目的 `projectId`（从 `list_workspaces` 获取），避免 Paseo 0.18.1 自动在侧边栏注册新的顶层 Project 并在 `archive_workspace` 后残留空壳；**默认省略 `background`（不要传 `background: true`，含临时 workspace 及其子 Agent）**，确保用户在界面与 subagent 栏能实时看到运行中的子 Agent（仅用户明确要求后台静默时才传 `background: true`）。
-- **Session（`update_agent({ agentId, name })`）**：读 `$PASEO_AGENT_ID` 定位自身（缺失则静默跳过）；在主题确立与关键阶段转换（如 `(待确认)` / `(长任务监控中)` / `(待收尾)`）优先更新自己的 Session 名；派生子 Agent 统一加角色前缀（`[Plan-GPT]` / `[Dev]` / `[Verify]` / `[Research]`）。
+- **Workspace（首轮确立主题即主动改名）**：新建专用 workspace 时 create_workspace 直接传 6–18 字清晰 title。已有当前 workspace 在首轮确立主题时，只要 title 为空（null），或明显是 Paseo 自动截断的用户首句原始提示词（口语提问/指令长句、末尾截断、与本轮首条消息前段重合），或属于本任务新建/独占工作区且标题仍是旧占位名，必须立即调用 rename_workspace({ title: "<6–18字清晰主题>" })；省略 workspaceId 即改当前 workspace，不等 title == null。唯一保留不覆盖的例外：多任务长期共用的常驻共享工作区，且 title 明显是人工设定的简短常驻名（非用户首句截断），且用户未要求改名。跨会话恢复一律从 `state.json` 读 `workspaceId`。**防侧边栏空壳项目污染铁律**：为 Validator（`/tmp/paseo-verify-...`）或 Researcher-Grok（独立空目录）调用 `create_workspace(isolation: "local", path: "/tmp/...")` 时，必须显式传入当前已有项目的 `projectId`（从 `list_workspaces` 获取），避免 Paseo 0.18.1 自动在侧边栏注册新的顶层 Project 并在 `archive_workspace` 后残留空壳；**默认省略 `background`（不要传 `background: true`，含临时 workspace 及其子 Agent）**，确保用户在界面与 subagent 栏能实时看到运行中的子 Agent（仅用户明确要求后台静默时才传 `background: true`）。
+- **Session（`update_agent({ agentId, name })`）**：读 `$PASEO_AGENT_ID` 定位自身（缺失则静默跳过）；在主题确立与关键阶段转换（如 `(待确认)` / `(长任务监控中)` / `(待收尾)`）优先更新自己的 Session 名；派生子 Agent 统一加角色前缀（`[Frontend]` / `[Plan-GPT]` / `[Dev]` / `[Verify]` / `[Research]`）。
 
 ## 3. 持久化黑板与单一权威计划（`plan_rev`）
 
