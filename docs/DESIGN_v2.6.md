@@ -39,3 +39,7 @@ Worker 执行中，新增约束/纠偏直接影响当前正在写的文件或方
 ## 临时子 Agent 前台可见（v1.1.1）
 
 Paseo 0.18.1 只要传入已有项目的 `projectId` 即可避免侧边栏空壳项目。因此临时 Validator/Researcher workspace 与子 Agent 默认省略 `background`（不传 `background: true`），保持界面和 subagent 栏实时可见，归档后自然收起。仅用户明确要求后台静默时才启用 `background: true`。
+
+## antigravity-accounts 隔离目录技能兼容（v1.1.2）
+
+安装时为已有的非软链 `kit-home` 目录建立 `.gemini/config/skills` 软链，指向宿主全局技能目录，供隔离 Antigravity 会话读取全部 Kit Skills 与已安装的外部技能（含 `pptx`）。保持 `kit-home` 与 `.gemini` 的原有权限，新建父目录使用 `0700`，保留用户实体目录和第三方外部软链。自检报告各账号缺失技能，升级检查只读报告断链，repair 与事务回滚复用安装日志完成修复和撤销。

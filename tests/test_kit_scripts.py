@@ -163,6 +163,116 @@ else: sys.exit(3)
         self.assertTrue(receipt["dryRun"])
         self.assertEqual(before, tree_snapshot(self.root))
 
+    def antigravity_profiles(self):
+        profiles = self.paseo_home / "plugin-data/antigravity-accounts/profiles"
+        for name, child in (("p1", "config"), ("p2", "antigravity-cli")):
+            kit_home = profiles / name / "kit-home"
+            (kit_home / ".gemini" / child).mkdir(parents=True)
+            kit_home.chmod(0o700)
+            (kit_home / ".gemini").chmod(0o700)
+        return profiles
+
+    def test_antigravity_profiles_install_verify_repair_rollback(self):
+        profiles = self.antigravity_profiles()
+        before = tree_snapshot(profiles)
+        preview = self.install("--dry-run")
+        self.assertEqual(tree_snapshot(profiles), before)
+        self.assertEqual([s["cli"] for s in preview["skills"] if s["cli"].startswith("antigravity-profile:")],
+                         ["antigravity-profile:p1", "antigravity-profile:p2"])
+        # Host-provided external skills, including pptx, must also be visible.
+        lock = json.loads((ROOT / "kit.lock.json").read_text())
+        external = {s["name"] for pack in ("core", "docs")
+                    for s in lock["packs"][pack]["externalSkills"]}
+        self.assertIn("pptx", external)
+        for relative in (".codex/skills", ".gemini/config/skills", ".grok/skills"):
+            for name in external:
+                path = self.home / relative / name
+                path.mkdir(parents=True)
+                (path / "SKILL.md").write_text("host skill")
+        receipt = self.install("--packs", "core,docs")
+        for name in ("p1", "p2"):
+            kit_home = profiles / name / "kit-home"
+            link = kit_home / ".gemini/config/skills"
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(os.readlink(link), str(self.home / ".gemini/config/skills"))
+            for directory in (kit_home, kit_home / ".gemini"):
+                self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((profiles / "p2/kit-home/.gemini/config").stat().st_mode), 0o700)
+        flags = ("--packs", "core,docs", "--check-external-skills")
+        verified = self.run_script("verify_setup.py", *flags)
+        self.assertEqual(len(verified["antigravityProfiles"]), 2)
+        for profile in verified["antigravityProfiles"]:
+            self.assertEqual(profile["state"], "symlink")
+            self.assertTrue(profile["readable"])
+            self.assertEqual(profile["missingSkills"], [])
+        pptx = self.home / ".gemini/config/skills/pptx/SKILL.md"
+        pptx.unlink()
+        missing = self.run_script("verify_setup.py", *flags, expected=1)
+        self.assertTrue(all("pptx" in p["missingSkills"] for p in missing["antigravityProfiles"]))
+        pptx.write_text("host skill")
+        link = profiles / "p1/kit-home/.gemini/config/skills"
+        link.unlink()
+        missing = self.run_script("verify_setup.py", *flags, expected=1)
+        self.assertIn("ANTIGRAVITY_PROFILE_SKILLS_UNREADABLE:p1", missing["errors"])
+        repaired = self.run_script("upgrade.py", "--repair")
+        self.assertTrue(self.run_script("verify_setup.py", *flags)["ok"])
+        self.run_script("rollback.py", repaired["installation"]["journal"])
+        self.run_script("rollback.py", receipt["journal"])
+        self.assertEqual(tree_snapshot(profiles), before)
+
+    def test_antigravity_profiles_preserve_entities_and_external_symlinks(self):
+        profiles = self.antigravity_profiles()
+        directory = profiles / "p1/kit-home/.gemini/config/skills"
+        directory.mkdir()
+        (directory / "important").write_text("operator data")
+        link = profiles / "p2/kit-home/.gemini/config/skills"
+        link.parent.mkdir()
+        link.symlink_to(self.root / "third-party-missing")
+        before = tree_snapshot(profiles)
+        receipt = self.install()
+        statuses = {s["cli"]: s["status"] for s in receipt["skills"]}
+        self.assertEqual(statuses["antigravity-profile:p1"], "preserved_host_dir")
+        self.assertEqual(statuses["antigravity-profile:p2"], "preserved_external_symlink")
+        for action in ("--check", "--plan"):
+            snapshot = tree_snapshot(self.root)
+            result = self.run_script("upgrade.py", action)
+            self.assertIn(str(link), result["brokenLinks"])
+            self.assertEqual(tree_snapshot(self.root), snapshot)
+        self.run_script("rollback.py", receipt["journal"])
+        self.assertEqual(tree_snapshot(profiles), before)
+
+    def test_antigravity_profiles_core_only_skips_symlinked_directories(self):
+        profiles = self.antigravity_profiles()
+        (profiles / "alias").symlink_to(profiles / "p1")
+        (profiles / "linked-home").mkdir()
+        (profiles / "linked-home/kit-home").symlink_to(profiles / "p1/kit-home")
+        (profiles / "file").write_text("not a profile")
+        (profiles / "legacy-only/home").mkdir(parents=True)
+        receipt = self.install()
+        verified = self.run_script("verify_setup.py")
+        self.assertEqual([p["profile"] for p in verified["antigravityProfiles"]], ["p1", "p2"])
+        self.run_script("rollback.py", receipt["journal"])
+
+    def test_antigravity_profile_old_home_link_repair_and_restore(self):
+        profiles = self.antigravity_profiles()
+        first = self.install()
+        state_path = self.paseo_home / "kit-state.json"
+        state = json.loads(state_path.read_text())
+        old_home = self.root / "old-home"
+        state["homeDir"] = str(old_home)
+        write_json(state_path, state)
+        link = profiles / "p1/kit-home/.gemini/config/skills"
+        link.unlink()
+        link.symlink_to(old_home / ".gemini/config/skills")
+        repaired = self.run_script("upgrade.py", "--repair")
+        self.assertEqual(link.resolve(), self.home / ".gemini/config/skills")
+        self.run_script("rollback.py", repaired["installation"]["journal"])
+        self.assertEqual(os.readlink(link), str(old_home / ".gemini/config/skills"))
+        # Restore the original transaction's link before rolling it back.
+        link.unlink()
+        link.symlink_to(self.home / ".gemini/config/skills")
+        self.run_script("rollback.py", first["journal"])
+
     def test_complete_install_permissions_profiles_environment_and_links(self):
         receipt = self.install("--keep-existing-profiles")
         self.assertTrue(receipt["ok"])
@@ -286,7 +396,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.1.1")
+        self.assertEqual(lock["kitVersion"], "1.1.2")
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -778,7 +888,7 @@ export async function connectToDaemon(options) {
         self.assertEqual(result["status"], "upgraded")
         state_path = self.paseo_home / "kit-state.json"
         state = json.loads(state_path.read_text())
-        self.assertEqual(state["kitVersion"], "1.1.1")
+        self.assertEqual(state["kitVersion"], "1.1.2")
         self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
         self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
@@ -800,7 +910,7 @@ export async function connectToDaemon(options) {
             before = tree_snapshot(self.root)
             repo_before = tree_snapshot(ROOT)
             result = self.run_script("upgrade.py", *flags)
-            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.1.1")
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.1.2")
             self.assertEqual(before, tree_snapshot(self.root))
             self.assertEqual(repo_before, tree_snapshot(ROOT))
 

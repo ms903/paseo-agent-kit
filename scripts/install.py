@@ -82,6 +82,34 @@ def link_plan(home, skills, owned_roots=None):
     return plan
 
 
+def antigravity_profile_skill_links(paseo_home, home_dir, owned_roots=None):
+    profiles_root = paseo_home / "plugin-data/antigravity-accounts/profiles"
+    if not profiles_root.is_dir():
+        return []
+    source = home_dir / ".gemini/config/skills"
+    roots = [root.resolve() for root in (source, *(owned_roots or ()))]
+    links = []
+    for profile_dir in sorted(profiles_root.iterdir()):
+        if profile_dir.is_symlink() or not profile_dir.is_dir():
+            continue
+        kit_home = profile_dir / "kit-home"
+        if kit_home.is_symlink() or not kit_home.is_dir():
+            continue
+        target = kit_home / ".gemini/config/skills"
+        previous = {"kind": "absent"}
+        status = "linked"
+        if target.is_symlink():
+            previous = {"kind": "symlink", "target": os.readlink(target)}
+            if not any(target.resolve().is_relative_to(root) for root in roots):
+                status = "preserved_external_symlink"
+        elif target.exists():
+            status = "preserved_host_dir" if target.is_dir() else "preserved_host_file"
+        links.append({"cli": "antigravity-profile:" + profile_dir.name, "skill": "skills",
+                      "path": str(target), "target": str(source), "previous": previous,
+                      "status": status})
+    return links
+
+
 def provider_catalog(capabilities):
     return {item["provider"]: item for item in capabilities.get("providers", [])}
 
@@ -156,7 +184,7 @@ def make_parents(directory, journal, journal_path):
     for path in reversed(missing):
         journal["createdParents"].append(str(path))
         private_json(journal_path, journal)
-        path.mkdir()
+        path.mkdir(mode=0o700)
 
 
 def cache_path(home, skill):
@@ -260,6 +288,11 @@ def install(args):
         if item["status"] == "linked" and item["previous"]["kind"] == "symlink":
             item["action"] = "unlink"
             links.append(item)
+    profile_owned_roots = []
+    if (previous_state or {}).get("homeDir"):
+        profile_owned_roots.append(Path(previous_state["homeDir"]) / ".gemini/config/skills")
+    profile_links = antigravity_profile_skill_links(home, home_dir, profile_owned_roots)
+    links.extend(profile_links)
     core_ready = shutil.which("agy") is not None
     receipt = {"ok": True, "status": "ready" if core_ready else "CORE_NOT_READY",
                "paseoHome": str(home), "packs": names, "coreReady": core_ready,
@@ -384,7 +417,9 @@ def install(args):
         if external:
             stage("fetching_external_skills")
             sources = download_external(external, home)
-            journal["links"].extend(link_plan(home_dir, sources, owned_roots))
+            # Profile links come last, including after external skill links.
+            index = len(journal["links"]) - len(profile_links)
+            journal["links"][index:index] = link_plan(home_dir, sources, owned_roots)
         stage("linking_skills")
         for item in journal["links"]:
             if item["status"] != "linked":

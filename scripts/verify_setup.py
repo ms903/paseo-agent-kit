@@ -154,6 +154,27 @@ def verify(args):
             for item in items:
                 if item["skill"] in required and not (item["readable"] and item["skillFileReadable"]):
                     errors.append("SKILL_UNREADABLE:" + cli + ":" + item["skill"])
+    antigravity_profiles = []
+    profiles_root = home / "plugin-data/antigravity-accounts/profiles"
+    if profiles_root.is_dir():
+        for profile_dir in sorted(profiles_root.iterdir()):
+            if profile_dir.is_symlink() or not profile_dir.is_dir():
+                continue
+            kit_home = profile_dir / "kit-home"
+            if kit_home.is_symlink() or not kit_home.is_dir():
+                continue
+            skills_dir = kit_home / ".gemini/config/skills"
+            state = skill_state(skills_dir)
+            missing = []
+            for name in sorted(required):
+                skill = skill_state(skills_dir / name)
+                if not (skill["readable"] and skill["skillFileReadable"]):
+                    missing.append(name)
+            antigravity_profiles.append({"profile": profile_dir.name, "path": str(skills_dir),
+                                         "state": state["state"], "readable": state["readable"],
+                                         "missingSkills": missing})
+            if not state["readable"] or missing:
+                errors.append("ANTIGRAVITY_PROFILE_SKILLS_UNREADABLE:" + profile_dir.name)
     receipts = home / "kit-receipts"
 
     def latest(suffix):
@@ -170,7 +191,7 @@ def verify(args):
             "workers": workers, "kitProfiles": kit_profiles,
             "legacyProfiles": [{key: p[key] for key in ("id", "name", "provider") if key in p}
                                for p in profiles if not p["id"].startswith("kit_")],
-            "skillDirectories": directories, "latestJournal": latest(".journal.json"),
+            "antigravityProfiles": antigravity_profiles, "skillDirectories": directories, "latestJournal": latest(".journal.json"),
             "latestReceipt": latest(".receipt.json"), "errors": errors}
 
 

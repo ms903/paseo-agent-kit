@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.2 — 2026-11-29
+
+- 自动为 `antigravity-accounts` 隔离账号建立 `kit-home/.gemini/config/skills` 全局技能软链，并纳入自检、修复与回滚，解决 Antigravity 会话看不到 `pptx` 及全部 Kit Skills 的问题；保留隔离目录权限和用户已有目录、外部软链。
+
 ## v1.1.1 — 2026-11-29
 
 - 临时 Validator/Researcher workspace 仅保留必传 `projectId` 防侧边栏空壳项目，移除默认 `background: true`，修复运行中子 Agent 在界面与 subagent 栏不可见的问题；仅用户明确要求后台静默时才启用 `background: true`。

@@ -93,6 +93,11 @@ def inspect(args, state):
         directory = Path(args.home_dir) / relative
         if directory.is_dir():
             broken.extend(str(p) for p in directory.iterdir() if p.is_symlink() and not p.exists())
+    for item in installer.antigravity_profile_skill_links(
+            Path(args.paseo_home).expanduser(), Path(args.home_dir).expanduser()):
+        path = Path(item["path"])
+        if path.is_symlink() and not path.exists():
+            broken.append(str(path))
     try:
         verification = verify(args)
     except KitError as error:
