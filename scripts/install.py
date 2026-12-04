@@ -20,6 +20,8 @@ from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json,
                       read_json, reload_daemon, rollback_from_journal, snapshot,
                       validated_write)
 
+PROVIDER_CLIS = {"antigravity": "agy", "codex": "codex", "grok": "grok"}
+
 SKILL_ROOTS = {"codex": ".codex/skills", "antigravity": ".gemini/config/skills",
                "grok": ".grok/skills"}
 LEGACY_PROFILE_NAMES = ("Orchestrator", "Orchestrator-Carbon")
@@ -131,10 +133,20 @@ def valid_thinking(profile, model):
     return (thinking in ids) if ids else (thinking is None)
 
 
-def profile_readiness(profile, capabilities, cli_models=None, template=None):
+def provider_ready(provider, capabilities, available_clis):
+    measured = provider_catalog(capabilities).get(provider, {})
+    return (available_clis.get(PROVIDER_CLIS.get(provider), True)
+            and measured.get("enabled") is True
+            and measured.get("status") in ("ready", "available")
+            and not measured.get("error"))
+
+
+def profile_readiness(profile, capabilities, cli_models=None, template=None, available_clis=None):
     catalog = provider_catalog(capabilities)
     provider = catalog.get(profile["provider"], {})
     reasons = []
+    if available_clis is not None and not available_clis.get(PROVIDER_CLIS.get(profile["provider"]), True):
+        reasons.append("cli_missing")
     if (not capabilities.get("daemonReachable") or not provider.get("enabled")
             or provider.get("status") not in ("ready", "available") or provider.get("error")):
         reasons.append("provider_unavailable")
@@ -160,7 +172,7 @@ def profile_readiness(profile, capabilities, cli_models=None, template=None):
             "status": "pending_enable" if reasons else "enabled", "reasons": reasons}
 
 
-def measured_profiles(templates, capabilities, cli_models):
+def measured_profiles(templates, capabilities, cli_models, available_clis=None):
     profiles = copy.deepcopy(templates)
     catalog = provider_catalog(capabilities)
     for profile in profiles:
@@ -169,7 +181,7 @@ def measured_profiles(templates, capabilities, cli_models):
             profile.pop("modeId", None)
         if profile["id"] == "kit_researcher_grok":
             profile.pop("modeId", None)
-    summaries = [profile_readiness(p, capabilities, cli_models, template=template)
+    summaries = [profile_readiness(p, capabilities, cli_models, template=template, available_clis=available_clis)
                  for p, template in zip(profiles, templates)]
     return profiles, summaries
 
@@ -293,7 +305,8 @@ def install(args):
         profile_owned_roots.append(Path(previous_state["homeDir"]) / ".gemini/config/skills")
     profile_links = antigravity_profile_skill_links(home, home_dir, profile_owned_roots)
     links.extend(profile_links)
-    core_ready = shutil.which("agy") is not None
+    available_clis = {cli: shutil.which(cli) is not None for cli in PROVIDER_CLIS.values()}
+    core_ready = any(available_clis.values())
     receipt = {"ok": True, "status": "ready" if core_ready else "CORE_NOT_READY",
                "paseoHome": str(home), "packs": names, "coreReady": core_ready,
                "externalSkillsEnabled": args.install_external_skills,
@@ -375,13 +388,16 @@ def install(args):
         receipt["agentToolsEnabled"] = agent_tools_enabled(config.get("daemon", {}), capabilities.get("paseoVersion"))
         cli_models = {}
         for provider in dict.fromkeys(p["provider"] for p in templates):
+            if not available_clis.get(PROVIDER_CLIS.get(provider), True):
+                cli_models[provider] = []
+                continue
             try:
                 result = command_json([args.paseo_bin, "provider", "models", provider, "--thinking",
                                        "--json", "--home", home], "MODEL_CATALOG")
                 cli_models[provider] = result
             except KitError:
                 cli_models[provider] = []
-        profiles, summaries = measured_profiles(templates, capabilities, cli_models)
+        profiles, summaries = measured_profiles(templates, capabilities, cli_models, available_clis)
         receipt["profiles"] = summaries
         receipt["paseoVersion"] = capabilities.get("paseoVersion")
         fail_at("after_probe")
@@ -413,7 +429,7 @@ def install(args):
                 or (args.disable_auto_archive and actual.get("daemon", {}).get("autoArchiveAfterMerge") is not False)):
             raise KitError("INSTALL_READBACK_MISMATCH")
         effective = probe(home, args.cwd, args.probe_script)
-        receipt["profiles"] = [profile_readiness(p, effective, cli_models, template=template)
+        receipt["profiles"] = [profile_readiness(p, effective, cli_models, template=template, available_clis=available_clis)
                                for p, template in zip(profiles, templates)]
         receipt["daemonReachable"] = effective.get("daemonReachable", False)
         if external:
@@ -437,7 +453,11 @@ def install(args):
         fail_at("after_skills_link")
         receipt["skills"] = [{key: item[key] for key in ("cli", "skill", "path", "status")}
                               for item in journal["links"]]
-        if core_ready and any(p["status"] == "pending_enable" for p in receipt["profiles"]):
+        receipt["pendingProviders"] = sorted({p["provider"] for p in receipt["profiles"]
+            if p["status"] == "pending_enable" and not provider_ready(p["provider"], effective, available_clis)})
+        if core_ready and (not any(p["status"] == "enabled" for p in receipt["profiles"])
+                or any(p["status"] == "pending_enable" and provider_ready(p["provider"], effective, available_clis)
+                       for p in receipt["profiles"])):
             receipt["status"] = "pending_enable"
         commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                                 capture_output=True, text=True).stdout.strip() if shutil.which("git") else None
@@ -458,7 +478,7 @@ def install(args):
             from verify_setup import verify
             check_args = copy.copy(args)
             check_args.check_external_skills = args.install_external_skills
-            receipt["verification"] = verify(check_args)
+            receipt["verification"] = verify(check_args, cli_models=cli_models)
             if not receipt["verification"]["ok"]:
                 raise KitError("POST_VERIFY_FAILED")
         stage("installed")

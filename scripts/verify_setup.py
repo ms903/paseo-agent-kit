@@ -11,7 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 from rollback import default_paseo_home, default_home_dir, agent_tools_enabled
 from rollback import DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_check
-from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs
+from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs, PROVIDER_CLIS
 
 PROTECTED_SKILLS = ("frontend-design", "deep-learning-training", "cityu-hpc", "eehpc", "codex-ppt")
 
@@ -35,7 +35,7 @@ def skill_state(path):
             "discovery": "directory_readable_discovery_unverified" if readable else "directory_unreadable"}
 
 
-def profile_summary(profile, capabilities, template=None):
+def profile_summary(profile, capabilities, template=None, available_clis=None, cli_models=None):
     summary = {key: profile[key] for key in ("id", "name", "provider", "model", "modeId", "thinkingOptionId")
                if key in profile}
     options = profile.get("options", {})
@@ -48,7 +48,7 @@ def profile_summary(profile, capabilities, template=None):
     if isinstance(multi, bool):
         public_options["multi_agent_v2"] = multi
     summary["options"] = public_options
-    summary.update(profile_readiness(profile, capabilities, template=template))
+    summary.update(profile_readiness(profile, capabilities, cli_models=cli_models, template=template, available_clis=available_clis))
     return summary
 
 
@@ -76,7 +76,7 @@ def profile_security_errors(profile, template):
     return ["PROFILE_SECURITY_DRIFT:" + profile["id"] + ":" + reason for reason in reasons]
 
 
-def verify(args):
+def verify(args, cli_models=None):
     if args.home_dir is None:
         args.home_dir = default_home_dir(args.paseo_home)
     _, packs = selected_packs(args.packs, args.lock_file)
@@ -86,15 +86,21 @@ def verify(args):
     exists = config_path.is_file()
     config = read_json(config_path) if exists else {}
     mode = stat.S_IMODE(config_path.stat().st_mode) if exists else None
-    validation = schema_check(config_path, args.probe_script) if exists else {"ok": False, "errors": [{"code": "CONFIG_MISSING"}]}
-    capabilities = probe(home, args.cwd, args.probe_script, readonly=True)
     available = {name: shutil.which(args.paseo_bin if name == "paseo" else name) is not None
                  for name in ("agy", "codex", "grok", "paseo", "node")}
+    if not exists:
+        validation = {"ok": False, "errors": [{"code": "CONFIG_MISSING"}]}
+    elif not available["node"]:
+        validation = {"ok": False, "errors": [{"code": "CLI_MISSING"}]}
+    else:
+        validation = schema_check(config_path, args.probe_script)
+    capabilities = probe(home, args.cwd, args.probe_script, readonly=True) if available["node"] else {}
     daemon = config.get("daemon", {})
     errors = []
-    if not available["agy"]:
+    core_ready = any(available[cli] for cli in PROVIDER_CLIS.values())
+    if not core_ready:
         errors.append("CORE_NOT_READY")
-    if not all(available.values()):
+    if not (available["paseo"] and available["node"]):
         errors.append("CLI_MISSING")
     if not validation.get("ok"):
         errors.append("CONFIG_SCHEMA_INVALID")
@@ -105,6 +111,12 @@ def verify(args):
     if not agent_tools_enabled(daemon, capabilities.get("paseoVersion")):
         errors.append("MCP_INJECTION_NOT_ENABLED")
     catalog = provider_catalog(capabilities)
+    def provider_ready(prov):
+        return (available.get(PROVIDER_CLIS.get(prov), True)
+                and catalog.get(prov, {}).get("enabled") is True
+                and catalog.get(prov, {}).get("status") in ("ready", "available")
+                and not catalog.get(prov, {}).get("error"))
+
     workers = []
     configured = config.get("agents", {}).get("providers", {})
     templates = read_json(ROOT / "config/worker-providers.template.json")
@@ -129,14 +141,18 @@ def verify(args):
             errors.append("WORKER_PENDING:" + worker)
     profiles = daemon.get("agentProfiles", [])
     expected = {p["id"]: p for p in read_json(ROOT / "config/agent-profiles.template.json")}
-    kit_profiles = [profile_summary(p, capabilities, template=expected.get(p["id"]))
+    kit_profiles = [profile_summary(p, capabilities, template=expected.get(p["id"]), available_clis=available, cli_models=cli_models)
                     for p in profiles if p["id"].startswith("kit_")]
     if not expected.keys() <= {p["id"] for p in kit_profiles}:
         errors.append("KIT_PROFILES_MISSING")
     for profile in profiles:
         if profile["id"] in expected:
             errors.extend(profile_security_errors(profile, expected[profile["id"]]))
-    if any(p["status"] == "pending_enable" for p in kit_profiles):
+    enabled_profiles = [p for p in kit_profiles if p["status"] == "enabled"]
+    pending_providers = sorted({p["provider"] for p in kit_profiles
+        if p["status"] == "pending_enable" and not provider_ready(p["provider"])})
+    if capabilities.get("daemonReachable") and (not enabled_profiles or any(
+            p["status"] == "pending_enable" and provider_ready(p["provider"]) for p in kit_profiles)):
         errors.append("PROFILES_PENDING_ENABLE")
     for identifier in read_json(args.lock_file).get("deprecatedProfileIds", []):
         if any(p["id"] == identifier for p in profiles):
@@ -191,7 +207,7 @@ def verify(args):
         paths = sorted(receipts.glob("*" + suffix)) if receipts.is_dir() else []
         return str(paths[-1]) if paths else None
 
-    return {"ok": not errors, "status": "CORE_NOT_READY" if not available["agy"] else "failed" if errors else "ready",
+    return {"ok": not errors, "status": "CORE_NOT_READY" if not core_ready else "failed" if errors else "ready",
             "kitState": state_summary, "paseoHome": str(home), "paseoVersion": capabilities.get("paseoVersion", validation.get("paseoVersion")),
             "daemonVersion": capabilities.get("daemonVersion"), "configExists": exists,
             "configPermissions": oct(mode) if mode is not None else None,
@@ -199,7 +215,7 @@ def verify(args):
             "agentToolsEnabled": agent_tools_enabled(daemon, capabilities.get("paseoVersion")),
             "autoArchiveAfterMerge": safe_boolean(daemon.get("autoArchiveAfterMerge")),
             "availableCommands": available, "daemonReachable": capabilities.get("daemonReachable", False),
-            "workers": workers, "kitProfiles": kit_profiles,
+            "workers": workers, "kitProfiles": kit_profiles, "pendingProviders": pending_providers,
             "legacyProfiles": [{key: p[key] for key in ("id", "name", "provider") if key in p}
                                for p in profiles if not p["id"].startswith("kit_")],
             "antigravityProfiles": antigravity_profiles, "skillDirectories": directories, "latestJournal": latest(".journal.json"),

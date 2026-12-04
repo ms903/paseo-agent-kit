@@ -25,6 +25,22 @@ def git(*args):
     return result.stdout.strip()
 
 
+def git_succeeds(*args):
+    try:
+        return subprocess.run(["git", "--no-optional-locks", "-C", str(ROOT), *args],
+                              capture_output=True, timeout=180).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise KitError("GIT_UNAVAILABLE") from error
+
+
+def ref_exists(ref):
+    return git_succeeds("show-ref", "--verify", "--quiet", ref)
+
+
+def is_ancestor(older, newer):
+    return git_succeeds("merge-base", "--is-ancestor", older, newer)
+
+
 def current_state(home):
     path = home / "kit-state.json"
     if path.exists():
@@ -186,24 +202,56 @@ def run(args):
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
     previous_ref = branch if branch != "HEAD" else previous
     switched = False
+    moved_branch = None
+
+    def restore_checkout():
+        nonlocal switched, moved_branch
+        if moved_branch:
+            # Detach before restoring: the moved branch may also be the original branch.
+            git("checkout", "--detach", previous)
+            git("branch", "-f", moved_branch[0], moved_branch[1])
+        if switched or moved_branch:
+            git("checkout", previous_ref)
+        switched = False
+        moved_branch = None
+
+    def require_clean():
+        if git("status", "--porcelain"):
+            raise KitError("DIRTY_REPO")
+
     try:
+        origin = git_succeeds("remote", "get-url", "origin") if args.apply else False
         if args.apply and args.to:
-            try:
-                target = git("rev-parse", args.to + "^{commit}")
-            except KitError:
-                if git("status", "--porcelain"):
-                    raise KitError("DIRTY_REPO")
-                if args.no_fetch:
-                    raise
-                git("fetch")
-                target = git("rev-parse", args.to + "^{commit}")
-            if target != previous:
-                if git("status", "--porcelain"):
-                    raise KitError("DIRTY_REPO")
-                if not args.no_fetch:
-                    git("fetch")
+            local_branch = ref_exists("refs/heads/" + args.to)
+            resolved = git_succeeds("rev-parse", "--verify", args.to + "^{commit}")
+            if not args.no_fetch and origin and (args.fetch or not resolved or local_branch):
+                require_clean()
+                git("fetch", "--tags", "origin")
+            target = git("rev-parse", "--verify", args.to + "^{commit}")
+            remote = "refs/remotes/origin/" + args.to
+            if (local_branch and ref_exists(remote) and target != git("rev-parse", remote)
+                    and is_ancestor(target, remote)):
+                require_clean()
                 git("checkout", args.to)
                 switched = True
+                moved_branch = (args.to, target)
+                git("merge", "--ff-only", remote)
+            elif target != previous:
+                require_clean()
+                git("checkout", args.to)
+                switched = True
+        elif args.apply and not args.no_fetch and branch != "HEAD" and origin:
+            if args.fetch:
+                git("fetch", "--tags", "origin")
+                fetched = True
+            else:
+                fetched = git_succeeds("fetch", "--tags", "origin")
+            remote = "refs/remotes/origin/" + branch
+            if (fetched and ref_exists(remote) and previous != git("rev-parse", remote)
+                    and is_ancestor(previous, remote)):
+                require_clean()
+                moved_branch = (branch, previous)
+                git("merge", "--ff-only", remote)
         if args.apply and not args.skip_tests:
             # Capture output: fixtures can contain sensitive config and must not reach stdout.
             tests = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s",
@@ -225,9 +273,7 @@ def run(args):
         except ValueError as error:
             raise KitError("INSTALL_INVALID_RESPONSE") from error
         if not receipt.get("ok"):
-            if switched:
-                git("checkout", previous_ref)
-                switched = False
+            restore_checkout()
             return {"ok": False, "status": "upgrade_rolled_back" if receipt.get("rollback", {}).get("ok") else "upgrade_failed",
                     "error": receipt.get("error", "INSTALL_FAILED"), "installation": receipt,
                     "previousRef": previous_ref, "previousCommit": previous}
@@ -235,8 +281,7 @@ def run(args):
         return {"ok": True, "status": "repaired" if args.repair else "upgraded",
                 "previousRef": previous_ref, "previousCommit": previous, "installation": receipt}
     except (KitError, OSError, ValueError, subprocess.TimeoutExpired):
-        if switched:
-            git("checkout", previous_ref)
+        restore_checkout()
         raise
 
 

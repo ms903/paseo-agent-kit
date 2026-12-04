@@ -576,11 +576,13 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 if missing:
                     (self.bin / "agy").unlink()
                 before = tree_snapshot(self.root)
-                receipt = self.run_script("verify_setup.py", expected=1 if missing else 0)
-                self.assertEqual(receipt["ok"], not missing)
-                self.assertEqual(receipt["status"], "CORE_NOT_READY" if missing else "ready")
+                receipt = self.run_script("verify_setup.py")
+                self.assertTrue(receipt["ok"])
+                self.assertEqual(receipt["status"], "ready")
                 self.assertEqual(len(receipt["kitProfiles"]), 13)
-                self.assertTrue(all(p["status"] == "enabled" and p["reasons"] == [] for p in receipt["kitProfiles"]))
+                self.assertEqual(receipt["pendingProviders"], ["antigravity"] if missing else [])
+                for p in receipt["kitProfiles"]:
+                    self.assertEqual(p["status"], "pending_enable" if missing and p["provider"] == "antigravity" else "enabled")
                 self.assertEqual(len(receipt["legacyProfiles"]), 5)
                 planner = next(p for p in receipt["kitProfiles"] if p["id"] == "kit_planner_gpt")
                 self.assertEqual(planner["options"]["sandbox_mode"], "read-only")
@@ -1231,8 +1233,9 @@ export function createHostClient(listen, options) {
         before_state = state_path.read_bytes()
         before_config = self.config()
         before_links = tree_snapshot(self.home)
-        (self.bin / "agy").unlink()
-        result = self.run_script("upgrade.py", "--apply", "--skip-tests", expected=1)
+        for cli in ("agy", "codex", "grok"):
+            (self.bin / cli).unlink()
+        result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch", expected=1)
         self.assertEqual(result["status"], "upgrade_rolled_back")
         self.assertEqual(result["error"], "POST_VERIFY_FAILED")
         self.assertEqual(state_path.read_bytes(), before_state)
@@ -1287,6 +1290,145 @@ export function createHostClient(listen, options) {
         self.run_script("rollback.py", result["journal"])
         self.assertTrue(path.is_symlink())
         self.assertEqual(os.readlink(path), str(ROOT / "skills/retired-skill"))
+
+    def test_partial_cli_hosts_install_upgrade_and_rollback(self):
+        for missing in (("grok",), ("agy", "grok"), ("codex", "grok")):
+            with self.subTest(missing=missing):
+                for cli in missing:
+                    (self.bin / cli).rename(self.bin / (cli + ".disabled"))
+                catalog = copy.deepcopy(self.capabilities)
+                # Also exercise genuinely unavailable catalog entries, not just stale ready mocks.
+                if "agy" in missing:
+                    for provider in catalog["providers"]:
+                        if provider["provider"] in ("antigravity", "grok"):
+                            provider.update(enabled=False, status="unavailable", models=[])
+                write_json(self.catalog_path, catalog)
+                config = copy.deepcopy(self.original)
+                for provider in ("antigravity-worker", "codex-worker", "grok-worker"):
+                    config["agents"]["providers"][provider] = {"enabled": False}
+                write_json(self.config_path, config)
+                expected_pending = sorted({"agy": "antigravity", "codex": "codex", "grok": "grok"}[c] for c in missing)
+                for action in ("install", "upgrade"):
+                    receipt = (self.install("--verify") if action == "install" else
+                               self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch"))
+                    installed = receipt if action == "install" else receipt["installation"]
+                    self.assertTrue(receipt["ok"])
+                    self.assertEqual(installed["status"], "ready")
+                    self.assertEqual(installed["pendingProviders"], expected_pending)
+                    self.assertEqual(installed["verification"]["pendingProviders"], expected_pending)
+                    self.assertFalse(any(k.endswith("-worker") for k in self.config()["agents"]["providers"]))
+                    self.run_script("upgrade.py", "--rollback")
+                    self.assertEqual(self.config(), config)
+                    self.assertFalse((self.paseo_home / "kit-state.json").exists())
+                for cli in missing:
+                    (self.bin / (cli + ".disabled")).rename(self.bin / cli)
+                write_json(self.catalog_path, self.capabilities)
+
+    def test_verify_runtime_and_core_requirements(self):
+        self.install()
+        for cli, error in (("paseo", "CLI_MISSING"), ("node", "CLI_MISSING")):
+            (self.bin / cli).rename(self.bin / (cli + ".disabled"))
+            result = self.run_script("verify_setup.py", expected=1)
+            self.assertIn(error, result["errors"])
+            (self.bin / (cli + ".disabled")).rename(self.bin / cli)
+        for cli in ("agy", "codex", "grok"):
+            (self.bin / cli).unlink()
+        result = self.run_script("verify_setup.py", expected=1)
+        self.assertEqual(result["status"], "CORE_NOT_READY")
+        self.assertNotIn("CLI_MISSING", result["errors"])
+        result = self.install("--verify", expected=1)
+        self.assertEqual(result["error"], "POST_VERIFY_FAILED")
+        self.assertEqual(result["verification"]["status"], "CORE_NOT_READY")
+
+    def test_ready_provider_model_and_mode_drift_still_fails(self):
+        for field in ("models", "modes"):
+            catalog = copy.deepcopy(self.capabilities)
+            catalog["providers"][0][field] = []
+            write_json(self.catalog_path, catalog)
+            result = self.install("--verify", expected=1)
+            self.assertEqual(result["error"], "POST_VERIFY_FAILED")
+            self.assertIn("PROFILES_PENDING_ENABLE", result["verification"]["errors"])
+
+    def test_unconfigured_optional_provider_and_zero_enabled_profiles(self):
+        catalog = copy.deepcopy(self.capabilities)
+        catalog["providers"][2].update(enabled=False, status="unavailable")
+        write_json(self.catalog_path, catalog)
+        receipt = self.install("--verify")
+        self.assertEqual(receipt["status"], "ready")
+        self.assertEqual(receipt["pendingProviders"], ["grok"])
+        self.run_script("upgrade.py", "--rollback")
+        for provider in catalog["providers"]:
+            provider.update(enabled=False, status="unavailable")
+        write_json(self.catalog_path, catalog)
+        receipt = self.install("--verify", expected=1)
+        self.assertIn("PROFILES_PENDING_ENABLE", receipt["verification"]["errors"])
+        self.assert_original_owned()
+
+    def test_cli_catalog_failure_is_rejected_by_install_verification(self):
+        self.env["KIT_CLI_MODEL_MISMATCH"] = "1"
+        result = self.install("--verify", expected=1)
+        self.assertIn("PROFILES_PENDING_ENABLE", result["verification"]["errors"])
+        self.assertTrue(all("cli_catalog_unverified" in p["reasons"] for p in result["verification"]["kitProfiles"]))
+        self.assert_original_owned()
+
+    def test_remote_fast_forward_and_exact_failure_restore(self):
+        remote = self.root / "remote"
+        shutil.copytree(ROOT, remote, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        git_bin = shutil.which("git")
+        def git(repo, *args):
+            result = subprocess.run([git_bin, "-C", str(repo), *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        def commit(message):
+            git(remote, "add", ".")
+            git(remote, "-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid", "commit", "-m", message)
+        git(remote, "init", "-b", "main")
+        lock = json.loads((remote / "kit.lock.json").read_text())
+        lock["kitVersion"] = "1.3.0"
+        write_json(remote / "kit.lock.json", lock)
+        commit("v1.3.0")
+        old = git(remote, "rev-parse", "HEAD")
+        clones = []
+        for i in range(8):
+            clone = self.root / ("clone" + str(i))
+            git(self.root, "clone", str(remote), str(clone))
+            clones.append(clone)
+        lock["kitVersion"] = "1.4.0"
+        write_json(remote / "kit.lock.json", lock)
+        (remote / "tests/test_kit_scripts.py").write_text("import unittest\nclass Fail(unittest.TestCase):\n def test_fail(self): self.fail('fixture')\n")
+        commit("v1.4.0")
+        git(remote, "tag", "v1.4.0")
+        latest = git(remote, "rev-parse", "HEAD")
+        cases = ((["--skip-tests"], None), (["--fetch", "--skip-tests"], None),
+                 (["--to", "main", "--skip-tests"], None), ([], "PREFLIGHT_TESTS_FAILED"),
+                 (["--skip-tests"], "POST_VERIFY_FAILED"), (["--to", "main"], "PREFLIGHT_TESTS_FAILED"),
+                 (["--to", "main", "--skip-tests"], "POST_VERIFY_FAILED"),
+                 (["--to", "v1.4.0", "--skip-tests"], None))
+        # Use the installer's canonical JSON format so byte-level rollback checks are meaningful.
+        self.config_path.write_text(json.dumps(self.original, ensure_ascii=False, indent=2) + "\n")
+        for clone, (flags, failure) in zip(clones, cases):
+            with self.subTest(flags=flags, failure=failure):
+                before = self.config_path.read_bytes()
+                if failure == "POST_VERIFY_FAILED":
+                    self.env["KIT_CLI_MODEL_MISMATCH"] = "1"
+                command = [sys.executable, "-B", str(clone / "scripts/upgrade.py"), "--apply", *flags,
+                           "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
+                           "--cwd", str(self.root), "--paseo-bin", str(self.paseo_bin),
+                           "--probe-script", str(self.probe_path), "--json"]
+                result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=60)
+                self.env.pop("KIT_CLI_MODEL_MISMATCH", None)
+                self.assertEqual(result.returncode, 1 if failure else 0, result.stdout + result.stderr)
+                receipt = json.loads(result.stdout)
+                self.assertEqual(git(clone, "branch", "--show-current"), "" if "v1.4.0" in flags else "main")
+                self.assertEqual(git(clone, "rev-parse", "HEAD"), old if failure else latest)
+                self.assertEqual(git(clone, "rev-parse", "refs/heads/main"), old if failure or "v1.4.0" in flags else latest)
+                if failure:
+                    self.assertEqual(receipt["error"], failure)
+                    self.assertEqual(self.config_path.read_bytes(), before)
+                else:
+                    self.assertEqual(receipt["installation"]["verification"]["kitState"]["kitVersion"], "1.4.0")
+                    self.run_script("upgrade.py", "--rollback")
+                    self.assertEqual(self.config_path.read_bytes(), before)
 
     def test_upgrade_to_ref_dirty_clean_and_preflight_restore(self):
         repo = self.root / "kit-repo"

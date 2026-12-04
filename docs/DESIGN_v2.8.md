@@ -1,6 +1,6 @@
 # paseo-agent-kit v1.4.0 · Design v2.8
 
-基于 plan_rev: rev-1，适配 Paseo 0.19.1。
+基于 plan_rev: rev-2，适配 Paseo 0.19.1。
 
 ## 零新增 Provider 的可逆升级
 
@@ -39,4 +39,6 @@
 
 Fire-and-End-Turn 保留同一回合批量派工与禁止轮询；多路回调后台静默归档，整批收齐再汇报。全部外部子角色显式禁止 paseo CLI 与 mcp_paseo_* 宿主工具。AGY-Orchestrator 仅人工选用，省略 thinkingOptionId，内部执行能力保留。
 
-升级先运行 `python3 scripts/upgrade.py --plan --to v1.4.0`，审阅后 `python3 scripts/upgrade.py --apply --to v1.4.0 --no-fetch`；失败自动回滚，成功后可用 `--rollback` 回退。验收覆盖迁移/回滚、空思考档、安全漂移和真实 Paseo schema，所有写入在隔离临时 HOME 中完成。
+已有机器标准更新：`python3 scripts/upgrade.py --apply --fetch`，或指定版本 `python3 scripts/upgrade.py --apply --to v1.4.0`。默认 apply 尝试拉取 origin 并快进当前分支；显式 fetch 失败则报错，默认拉取失败可离线继续。`--to main` 拉取后快进本地 main；预检或终验失败精确恢复升级前分支指针和检出状态。check/plan/dry-run 未传 fetch 时严格零写盘。成功后可用 `--rollback` 回退安装配置。
+
+宿主仅要求 paseo + node 和至少一个 agy/codex/grok。缺 CLI 或未启用/未配置的 Provider 角色标 pending_enable，收据列出 pendingProviders；至少一个 Profile enabled 且所有已就绪 Provider 角色通过才为 ready。零 enabled、三侧 CLI 全缺或活跃 Provider 的角色验证失败仍拒绝并回滚。目录写受限沙箱执行 install/apply 必须申请提权写入 ~/.paseo 与 ~/.codex、~/.gemini、~/.grok 技能软链；仅预览不能报成功。完成核对收据 ok == true，verify_setup.py 的 kitState.kitVersion 与 kit.lock.json 一致，并汇报 pendingProviders。验收覆盖迁移/回滚、空思考档、安全漂移和真实 Paseo schema，所有写入在隔离临时 HOME 中完成。

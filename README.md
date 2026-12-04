@@ -60,12 +60,18 @@ Workspace 命名修复：Paseo 自动把截断的用户首句写入 title，因�
 python3 scripts/upgrade.py --check --json
 python3 scripts/upgrade.py --plan --to v1.4.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
-python3 scripts/upgrade.py --apply --to v1.4.0 --no-fetch
+python3 scripts/upgrade.py --apply --fetch
+# 指定版本
+python3 scripts/upgrade.py --apply --to v1.4.0
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
 python3 scripts/upgrade.py --rollback
 ```
+
+已有机器更新详见 [Agent 确定性更新步骤](INSTALL_FOR_AGENT.md#在已有机器上更新agent-确定性更新步骤)。目录写受限沙箱执行安装或 `--apply` 必须申请提权写入宿主配置与技能软链；预览不算更新完成。完成后核对收据 `ok == true`、`verify_setup.py` 的 `kitState.kitVersion` 与 `kit.lock.json` 一致，并汇报 `pendingProviders`。
+
+仅需 `paseo + node` 与至少一个 `agy` / `codex` / `grok`。缺失或未配置的可选 Provider 优雅降级，不触发回滚；已就绪 Provider 的角色校验失败仍拒绝。`--apply` 默认尝试拉取并快进当前分支，`--fetch` 要求拉取成功，`--to main` 会对齐远端；预检或终验失败会精确恢复原分支指针和检出状态。
 
 `--packs`、`--install-external-skills`、`--disable-auto-archive` 显式值优先于状态账本；对应 `--no-install-external-skills` / `--no-disable-auto-archive` 可关闭。`--skip-tests` 跳过升级前测试，终验仍强制执行。`--keep-history 5` 控制历史清理，保留日志引用的备份和缓存不会被删除。`--fetch` 是显式网络操作，会写 Git 元数据；不带它的 check/plan 严格零写盘。新安装可加 `install.py --verify` 在终验失败时自动回滚。
 

@@ -48,6 +48,22 @@ python3 scripts/verify_setup.py
 - 三侧 CLI（Antigravity / Codex / Grok）技能目录软链与发现状态，以及检测到的既有实体 Skill 目录
 - 事务日志路径（用于日后按需精准回滚）
 
+## 在已有机器上更新（Agent 确定性更新步骤）
+
+1. 在已有克隆的仓库根目录执行标准更新（继承既有安装参数、测试目标版本、强制终验）：
+
+   ```bash
+   python3 scripts/upgrade.py --apply --fetch
+   # 或指定版本
+   python3 scripts/upgrade.py --apply --to v1.4.0
+   ```
+
+   默认 `--apply` 会尝试拉取 origin 并快进当前分支；默认拉取失败时可离线继续，`--fetch` 则要求拉取成功。`--to main` 也会先拉取并快进本地 main。`--no-fetch` 仅用于明确不联网的更新。预检或终验失败时恢复升级前分支指针及检出状态。
+2. **沙箱提权硬规**：执行更新的 Agent 若处于目录写受限沙箱（如 Codex `workspace-write`），运行 `install.py` 或 `upgrade.py --apply` 必须申请提权，以写入宿主 `~/.paseo` 配置及 `~/.codex`、`~/.gemini`、`~/.grok` 技能软链。严禁只跑 `--plan` / `--dry-run` 就宣称更新成功。
+3. **完成核对硬规**：确认更新收据 `ok == true`；再执行 `python3 scripts/verify_setup.py --json`，确认其 `ok == true` 且 `kitState.kitVersion` 与仓库 `kit.lock.json` 的 `kitVersion` 一致（当前为 `1.4.0`）。汇报脱敏结果与 `pendingProviders`。
+
+宿主需有 `paseo + node` 及至少一个 Agent CLI（`agy` / `codex` / `grok`）。未安装 CLI 或未配置的可选 Provider 对应角色为 `pending_enable`，列入 `pendingProviders`，不导致整单回滚；零可用 Profile、三侧 Agent CLI 全缺，或已就绪 Provider 的模型/思考档/模式校验失败仍触发回滚。
+
 ## v1.4.0 升级与修复
 
 适配 Paseo 0.19.1：公开 Client API 零写盘探测，隔离账号 HOME 自动回溯真实目录，按 daemon.tools / 旧 MCP 配置判断 agentToolsEnabled。Paseo-Lead 与外部 Worker 禁用内置子代理与非守护后台任务；可选 AGY-Orchestrator 保留内部 Planner + Hydrogen Executor 执行闭环；主控派单即收尾。消息默认 steer，不支持时持久化 queue；预览直接打开 localhost 实际端口。详见 docs/DESIGN_v2.8.md。
@@ -63,7 +79,7 @@ Workspace 命名修复：Paseo 自动把截断的用户首句写入 title，因�
 python3 scripts/upgrade.py --check --json
 python3 scripts/upgrade.py --plan --to v1.4.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
-python3 scripts/upgrade.py --apply --to v1.4.0 --no-fetch
+python3 scripts/upgrade.py --apply --to v1.4.0
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
