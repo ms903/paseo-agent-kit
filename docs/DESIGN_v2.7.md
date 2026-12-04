@@ -10,7 +10,7 @@
 
 探测优先使用 server/daemon-control 与 client/node 公开导出，按目标地址密码 → 本地凭据 → 环境密码的优先级直连，常规及只读模式均零写盘；旧版仅常规模式可回退 client.js。校验仅输出安全字段路径和错误码。
 
-隔离 kit-home 自动定位 Paseo 根目录，homeDir 优先采用 kit-state.json，否则使用系统账号目录；普通 HOME 和显式目录保留原义。daemon.tools 的 enabled / orchestration 关闭阻止工具注入；0.19.0+ 默认开启，旧版仍要求 injectIntoAgents=true。收据保留旧字段并新增 agentToolsEnabled。
+隔离 kit-home 自动定位 Paseo 根目录，homeDir 优先采用 kit-state.json，否则使用系统账号目录；普通 HOME 和显式目录保留原义。Paseo 0.19.0+ 才解析 daemon.tools：enabled=false 或 groups.orchestration=false 阻止工具注入；enabled=true 显式开启；其余情况默认开启，但仍受旧 MCP 关闭开关约束。旧版或未知版本忽略 daemon.tools，始终要求 mcp.enabled 未显式关闭且 mcp.injectIntoAgents=true。收据保留旧字段并新增 agentToolsEnabled。
 
 ## 消息、预览与归档
 

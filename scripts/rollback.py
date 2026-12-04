@@ -42,18 +42,21 @@ def default_home_dir(paseo_home=None, env=os.environ):
 
 
 def agent_tools_enabled(daemon, paseo_version):
-    tools = daemon.get("tools")
     mcp = daemon.get("mcp")
     mcp = mcp if isinstance(mcp, dict) else {}
     legacy_disabled = mcp.get("enabled") is False or mcp.get("injectIntoAgents") is False
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", paseo_version or "")
+    modern = match and tuple(map(int, match.groups())) >= (0, 19, 0)
+    if not modern:
+        return not legacy_disabled and mcp.get("injectIntoAgents") is True
+    tools = daemon.get("tools")
     if isinstance(tools, dict):
         if tools.get("enabled") is False or (isinstance(tools.get("groups"), dict)
                                              and tools["groups"].get("orchestration") is False):
             return False
-        return not ("enabled" not in tools and legacy_disabled)
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", paseo_version or "")
-    modern = match and tuple(map(int, match.groups())) >= (0, 19, 0)
-    return not legacy_disabled and (bool(modern) or mcp.get("injectIntoAgents") is True)
+        if tools.get("enabled") is True:
+            return True
+    return not legacy_disabled
 
 
 class KitError(RuntimeError):

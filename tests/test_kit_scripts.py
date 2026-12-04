@@ -924,10 +924,19 @@ export function createHostClient(listen, options) {
             self.assertIn("禁止轮询", content)
 
     def test_agent_tools_version_and_switches(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        from rollback import agent_tools_enabled
         self.install()
         baseline = self.config()
         cases = [("0.19.1", {}, True), ("0.18.1", {}, False),
                  ("unknown", {}, False), ("0.18.1", {"mcp": {"injectIntoAgents": True}}, True),
+                 ("0.18.1", {"tools": {}}, False),
+                 ("unknown", {"tools": {}}, False),
+                 (None, {"tools": {}}, False),
+                 ("0.18.1", {"tools": {"enabled": True}}, False),
+                 ("0.18.1", {"tools": {}, "mcp": {"injectIntoAgents": True}}, True),
+                 ("0.18.1", {"tools": {"enabled": False}, "mcp": {"injectIntoAgents": True}}, True),
                  ("0.19.1", {"tools": {"enabled": False}}, False),
                  ("0.19.1", {"tools": {"groups": {"orchestration": False}}}, False),
                  ("0.19.1", {"mcp": {"enabled": False}}, False),
@@ -941,8 +950,10 @@ export function createHostClient(listen, options) {
                 write_json(self.config_path, config)
                 self.capabilities["paseoVersion"] = version
                 write_json(self.catalog_path, self.capabilities)
+                helper_enabled = agent_tools_enabled(config["daemon"], version)
+                self.assertEqual(helper_enabled, enabled)
                 receipt = self.run_script("verify_setup.py", expected=0 if enabled else 1)
-                self.assertEqual(receipt["agentToolsEnabled"], enabled)
+                self.assertEqual(receipt["agentToolsEnabled"], helper_enabled)
                 self.assertEqual("MCP_INJECTION_NOT_ENABLED" in receipt["errors"], not enabled)
                 self.assertIn("injectIntoAgents", receipt)
         self.assertIs(self.install()["agentToolsEnabled"], True)
