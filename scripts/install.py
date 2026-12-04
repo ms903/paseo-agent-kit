@@ -15,6 +15,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 
+from rollback import default_paseo_home, default_home_dir, agent_tools_enabled
 from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json, probe,
                       read_json, reload_daemon, rollback_from_journal, snapshot,
                       validated_write)
@@ -253,6 +254,8 @@ def download_external(skills, home):
 
 
 def install(args):
+    if args.home_dir is None:
+        args.home_dir = default_home_dir(args.paseo_home)
     names, packs = selected_packs(args.packs, args.lock_file)
     external = locked_external(packs, args.install_external_skills)  # Before any writes.
     home, home_dir = Path(args.paseo_home).expanduser().resolve(), Path(args.home_dir).expanduser().resolve()
@@ -302,6 +305,7 @@ def install(args):
                "externalSkillsEnabled": args.install_external_skills,
                "disableAutoArchive": args.disable_auto_archive,
                "injectIntoAgents": config.get("daemon", {}).get("mcp", {}).get("injectIntoAgents"),
+               "agentToolsEnabled": agent_tools_enabled(config.get("daemon", {}), None),
                "providers": list(workers), "profiles": [{"id": p["id"], "status": "pending_probe"} for p in templates],
                "skills": [{k: item[k] for k in ("cli", "skill", "path", "status")} for item in links]}
     if args.dry_run:
@@ -374,6 +378,7 @@ def install(args):
         fail_at("after_reload1")
         stage("probing")
         capabilities = probe(home, args.cwd, args.probe_script)
+        receipt["agentToolsEnabled"] = agent_tools_enabled(config.get("daemon", {}), capabilities.get("paseoVersion"))
         cli_models = {}
         for provider in workers:
             try:
@@ -488,8 +493,8 @@ def parser():
     result.add_argument("--remove-profile-ids", default="")
     result.add_argument("--disable-auto-archive", action="store_true")
     result.add_argument("--install-external-skills", action="store_true")
-    result.add_argument("--paseo-home", default=os.environ.get("PASEO_HOME", str(Path.home() / ".paseo")))
-    result.add_argument("--home-dir", default=str(Path.home()))
+    result.add_argument("--paseo-home", default=default_paseo_home())
+    result.add_argument("--home-dir", default=None)
     result.add_argument("--cwd", default=str(ROOT))
     result.add_argument("--paseo-bin", default="paseo")
     result.add_argument("--probe-script", default=str(DEFAULT_PROBE))

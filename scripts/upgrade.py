@@ -10,7 +10,7 @@ import subprocess
 import sys
 sys.dont_write_bytecode = True
 import install as installer
-from rollback import ROOT, KitError, read_json, rollback_from_journal
+from rollback import default_home_dir, ROOT, KitError, read_json, rollback_from_journal
 from verify_setup import verify
 
 
@@ -168,6 +168,8 @@ def cleanup(home, keep):
 
 
 def run(args):
+    if args.home_dir is None:
+        args.home_dir = default_home_dir(args.paseo_home)
     home = Path(args.paseo_home).expanduser().resolve()
     state = current_state(home)
     args = inherit(args, state)

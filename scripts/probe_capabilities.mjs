@@ -55,8 +55,8 @@ async function main() {
     const root = cliRoot();
     version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
     const require = createRequire(join(root, 'package.json'));
-    const serverDirectory = dirname(require.resolve('@getpaseo/server/daemon-control'));
     if (validating) {
+      const serverDirectory = dirname(require.resolve('@getpaseo/server/daemon-control'));
       const { PersistedConfigSchema } = await asModule(join(serverDirectory, 'persisted-config.js'));
       let data;
       try { data = JSON.parse(readFileSync(values['validate-config'], 'utf8')); }
@@ -64,7 +64,8 @@ async function main() {
       const result = PersistedConfigSchema.safeParse(data);
       // Zod messages and union details may include input values. Emit codes and safe paths only.
       const known = new Set(['daemon', 'agents', 'providers', 'agentProfiles', 'autoArchiveAfterMerge',
-        'mcp', 'injectIntoAgents', 'extends', 'command', 'enabled', 'paseoTools', 'version']);
+        'mcp', 'injectIntoAgents', 'extends', 'command', 'enabled', 'paseoTools', 'version', 'tools', 'groups', 'orchestration', 'schedules',
+        'changeRequests', 'browser', 'featureValues', 'systemPrompt']);
       return { ok: result.success, paseoVersion: version, errors: result.success ? [] :
         result.error.issues.map(issue => ({ code: issue.code,
           path: issue.path.map(part => typeof part === 'number' || known.has(part) ? part : '<field>') })) };
@@ -73,21 +74,28 @@ async function main() {
     if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('INVALID_TIMEOUT');
     const home = resolve(values.home ?? process.env.PASEO_HOME ?? join(homedir(), '.paseo'));
     const cwd = resolve(values.cwd ?? process.cwd());
-    const helpers = await asModule(join(root, 'dist/utils/client.js'));
-    if (values['read-only']) {
-      const { waitForDaemonReady, readLocalCredentialForTarget } = await import(require.resolve('@getpaseo/server/daemon-control'));
-      const { createHostClient } = await import(require.resolve('@getpaseo/client/node'));
+    let daemonModule, clientModule;
+    try {
+      daemonModule = require.resolve('@getpaseo/server/daemon-control');
+      clientModule = require.resolve('@getpaseo/client/node');
+    } catch {
+      if (values['read-only'] || !existsSync(join(root, 'dist/utils/client.js'))) throw new Error('CLIENT_UNAVAILABLE');
+    }
+    if (daemonModule && clientModule) {
+      const { waitForDaemonReady, readLocalCredentialForTarget } = await import(daemonModule);
+      const { createHostClient, parseHostTarget } = await import(clientModule);
       const { listen } = await waitForDaemonReady(home, { timeoutMs: timeout });
-      const credential = helpers.resolveDaemonCredential(listen, home);
+      const targetPassword = parseHostTarget(listen).password;
+      const token = !targetPassword ? readLocalCredentialForTarget(home, listen) : null;
+      const password = targetPassword || (!token ? (process.env.PASEO_PASSWORD || undefined) : undefined);
       client = createHostClient(listen, { clientId: `kit_${randomUUID()}`, clientType: 'cli',
         appVersion: version, connectTimeoutMs: timeout, reconnect: { enabled: false },
-        ...(credential?.kind === 'password' ? { password: credential.password } : {}),
-        ...(credential?.kind === 'localCredential' ? {
-          localCredential: () => readLocalCredentialForTarget(home, listen) ?? undefined,
-        } : {}),
+        ...(password ? { password } : {}),
+        ...(token ? { localCredential: () => readLocalCredentialForTarget(home, listen) ?? undefined } : {}),
       });
       await client.connect();
     } else {
+      const helpers = await asModule(join(root, 'dist/utils/client.js'));
       client = await helpers.connectToDaemon({ target: { kind: 'instance', home }, timeout });
     }
     // Bound RPCs as well as the initial connection.

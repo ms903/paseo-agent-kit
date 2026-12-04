@@ -400,7 +400,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.2.0")
+        self.assertEqual(lock["kitVersion"], "1.3.0")
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -776,7 +776,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 receipt = json.loads(result.stdout)
                 self.assertEqual(receipt["ok"], expected)
                 self.assertEqual(result.returncode, 0 if expected else 1)
-                self.assertEqual(receipt["paseoVersion"], "0.18.1")
+                self.assertEqual(receipt["paseoVersion"], json.loads((REAL_CLI / "package.json").read_text())["version"])
                 self.assertNotIn(SECRET, result.stdout + result.stderr)
                 self.assertNotIn(PASSWORD, result.stdout + result.stderr)
                 self.assertEqual(bool(receipt["errors"]), not expected)
@@ -793,9 +793,35 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         self.assertEqual(tree_snapshot(self.root), before)
 
     def test_real_probe_refreshes_cold_snapshot_and_closes_on_provider_error(self):
+        self.check_probe_fixture()
+
+    def test_modern_public_probe(self):
+        for readonly, password in ((False, False), (True, False), (True, True)):
+            with self.subTest(readonly=readonly, password=password):
+                self.check_probe_fixture(modern=True, readonly=readonly, password=password)
+
+    def test_local_credential_precedes_wrong_environment_password(self):
+        for readonly in (False, True):
+            with self.subTest(readonly=readonly):
+                self.check_probe_fixture(modern=True, readonly=readonly, password=True)
+
+    def test_environment_password_without_local_credential(self):
+        self.check_probe_fixture(modern=True, password=True, no_token=True)
+
+    def test_target_password_precedes_local_credential(self):
+        self.check_probe_fixture(modern=True, password=True, target_password=True)
+
+    def test_modern_probe_closes_after_connect_failure(self):
+        self.check_probe_fixture(modern=True, connect_fail=True)
+
+    def test_legacy_probe_readonly_refuses_writing_connector(self):
+        self.check_probe_fixture(readonly=True)
+
+    def check_probe_fixture(self, modern=False, readonly=False, password=False, connect_fail=False,
+                            no_token=False, target_password=False):
         cli = self.root / "cli-fixture"
-        (cli / "dist/utils").mkdir(parents=True)
-        (cli / "node_modules").symlink_to(REAL_CLI / "node_modules")
+        (cli / "dist/utils").mkdir(parents=True, exist_ok=True)
+        # Legacy fixture intentionally lacks the public server/client exports.
         write_json(cli / "package.json", {"name": "@getpaseo/cli", "version": "0.18.1", "type": "module"})
         (cli / "dist/utils/client.js").write_text("""
 import {writeFileSync} from 'node:fs';
@@ -818,12 +844,61 @@ export async function connectToDaemon(options) {
   };
 }
 """)
+        if modern:
+            source = cli / "dist/utils/client.js"
+            mock = cli / "mock.js"
+            mock.write_text(source.read_text())
+            source.unlink()
+            for package, export, body in (
+                ("server", "daemon-control", """
+export async function waitForDaemonReady(home) {
+ if(home!==process.env.PASEO_HOME) throw Error('HOME_MISSING');
+ return {listen:'localhost:1234'};
+}
+export function readLocalCredentialForTarget() {return process.env.KIT_NO_TOKEN ? null : 'fixture-token';}
+"""),
+                ("client", "node", """
+import {connectToDaemon} from '../../../mock.js';
+export function parseHostTarget() {return process.env.KIT_TARGET_PASSWORD ? {password:'target-password'} : {};}
+export function createHostClient(listen, options) {
+ if(options.reconnect.enabled || options.clientType!=='cli') throw Error('OPTIONS');
+ if(process.env.KIT_TARGET_PASSWORD) {
+  if(options.password!=='target-password' || options.localCredential) throw Error('TARGET_AUTH');
+ } else if(!process.env.KIT_NO_TOKEN) {
+  if(options.password || options.localCredential?.()!=='fixture-token') throw Error('TOKEN_PRIORITY');
+ } else if(options.password!==process.env.PASEO_PASSWORD || options.localCredential) throw Error('AUTH');
+ let inner;
+ return {async connect() {inner=await connectToDaemon({target:{home:process.env.PASEO_HOME}});if(process.env.KIT_CONNECT_FAIL) throw Error(process.env.KIT_CANARY);},
+ getProvidersSnapshot: o=>inner.getProvidersSnapshot(o),
+ listProviderModels: (p,o)=>inner.listProviderModels(p,o),
+ listProviderModes: (p,o)=>inner.listProviderModes(p,o),
+ getLastServerInfoMessage: ()=>({version:'0.19.1'}), close: ()=>inner.close()};
+}
+""")):
+                directory = cli / "node_modules/@getpaseo" / package
+                directory.mkdir(parents=True, exist_ok=True)
+                write_json(directory / "package.json", {"type": "module", "exports": {"./"+export: "./index.js"}})
+                (directory / "index.js").write_text(body)
+            write_json(cli / "package.json", {"name": "@getpaseo/cli", "version": "0.19.1", "type": "module"})
         closed = self.root / "closed"
         env = dict(self.env, PASEO_CLI_DIR=str(cli), KIT_CLOSED=str(closed), KIT_CANARY=SECRET)
+        if no_token:
+            env["KIT_NO_TOKEN"] = "1"
+        if target_password:
+            env["KIT_TARGET_PASSWORD"] = "1"
+        if connect_fail:
+            env["KIT_CONNECT_FAIL"] = "1"
+        if password:
+            env["PASEO_PASSWORD"] = SECRET
         result = subprocess.run([NODE, str(SCRIPTS / "probe_capabilities.mjs"), "--home", str(self.paseo_home),
-                                 "--cwd", str(self.root)], env=env, capture_output=True, text=True, timeout=30)
+                                 "--cwd", str(self.root)] + (["--read-only"] if readonly else []), env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = json.loads(result.stdout)
+        if connect_fail or (readonly and not modern):
+            self.assertFalse(receipt["daemonReachable"])
+            self.assertEqual(closed.exists(), connect_fail)
+            self.assertNotIn(SECRET, result.stdout + result.stderr)
+            return
         self.assertTrue(receipt["daemonReachable"])
         self.assertEqual(receipt["providers"][0]["status"], "ready")
         self.assertTrue(receipt["providers"][0]["enabled"])
@@ -833,6 +908,102 @@ export async function connectToDaemon(options) {
         self.assertFalse(receipt["providers"][1]["enabled"])
         self.assertEqual(json.loads(closed.read_text()), {"snapshotCalls": 2, "modesLoaded": True})
         self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_v130_static_contracts(self):
+        skill = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
+        text = (ROOT / "config/agent-profiles.template.json").read_text()
+        for content in (skill, text):
+            self.assertNotIn("内置轻量 research 子代理", content)
+            self.assertIn("Fire-and-End-Turn", content)
+        for profile in self.templates:
+            if profile["name"] in ("Orchestrator", "Orchestrator-Carbon", "Frontend-Gemini", "Fast-Worker"):
+                self.assertIn("invoke_subagent", profile["systemPrompt"])
+        for content in (skill, *(p["systemPrompt"] for p in self.templates if p["name"].startswith("Orchestrator")),
+                        (ROOT / "docs/DESIGN_v2.7.md").read_text()):
+            self.assertIn("同一回合", content)
+            self.assertIn("禁止轮询", content)
+
+    def test_agent_tools_version_and_switches(self):
+        self.install()
+        baseline = self.config()
+        cases = [("0.19.1", {}, True), ("0.18.1", {}, False),
+                 ("unknown", {}, False), ("0.18.1", {"mcp": {"injectIntoAgents": True}}, True),
+                 ("0.19.1", {"tools": {"enabled": False}}, False),
+                 ("0.19.1", {"tools": {"groups": {"orchestration": False}}}, False),
+                 ("0.19.1", {"mcp": {"enabled": False}}, False),
+                 ("0.19.1", {"tools": {}, "mcp": {"injectIntoAgents": False}}, False),
+                 ("0.19.1", {"tools": {"enabled": True}, "mcp": {"injectIntoAgents": False}}, True)]
+        for version, switches, enabled in cases:
+            with self.subTest(version=version, switches=switches):
+                config = copy.deepcopy(baseline)
+                config["daemon"].pop("mcp", None)
+                config["daemon"].update(switches)
+                write_json(self.config_path, config)
+                self.capabilities["paseoVersion"] = version
+                write_json(self.catalog_path, self.capabilities)
+                receipt = self.run_script("verify_setup.py", expected=0 if enabled else 1)
+                self.assertEqual(receipt["agentToolsEnabled"], enabled)
+                self.assertEqual("MCP_INJECTION_NOT_ENABLED" in receipt["errors"], not enabled)
+                self.assertIn("injectIntoAgents", receipt)
+        self.assertIs(self.install()["agentToolsEnabled"], True)
+
+    def test_tools_schema_paths_redacted(self):
+        path = self.root / "invalid-tools.json"
+        write_json(path, {"daemon": {"tools": {"groups": {"orchestration": SECRET}, "enabled": SECRET}}})
+        result = subprocess.run([NODE, str(SCRIPTS / "probe_capabilities.mjs"), "--validate-config", str(path)],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        data = json.loads(result.stdout)
+        self.assertIn(["daemon", "tools", "groups", "orchestration"], [e["path"] for e in data["errors"]])
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_isolated_home_defaults_all_entrypoints(self):
+        profiles = self.antigravity_profiles()
+        self.install()
+        isolated = profiles / "p1/kit-home"
+        env = dict(self.env, HOME=str(isolated))
+        env.pop("PASEO_HOME")
+        # Mock reload CLI needs PASEO_HOME only for writes, so use read-only entrypoints here.
+        for script, flags in (("install.py", ["--dry-run"]), ("verify_setup.py", []), ("upgrade.py", ["--plan"])):
+            for explicit in (False, True):
+                cmd = [sys.executable, "-B", str(SCRIPTS / script), *flags, "--cwd", str(self.root),
+                       "--probe-script", str(self.probe_path), "--paseo-bin", str(self.paseo_bin), "--json"]
+                if explicit:
+                    cmd += ["--paseo-home", str(self.paseo_home)]
+                result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                data = json.loads(result.stdout)
+                if script != "upgrade.py":
+                    self.assertEqual(data["paseoHome"], str(self.paseo_home))
+                if script == "install.py":
+                    self.assertTrue(all(s["path"].startswith(str(self.home)) for s in data["skills"] if not s["cli"].startswith("antigravity-profile")))
+        code = "import sys;sys.path.insert(0,sys.argv[1]);from rollback import default_home_dir;print(default_home_dir(sys.argv[2]))"
+        (self.paseo_home / "kit-state.json").unlink()
+        import pwd
+        result = subprocess.check_output([sys.executable, "-B", "-c", code, str(SCRIPTS), str(self.paseo_home)], env=env, text=True)
+        self.assertEqual(result.strip(), pwd.getpwuid(os.getuid()).pw_dir)
+
+    def test_v120_to_v130_plan_apply_rollback(self):
+        self.install()
+        state_path = self.paseo_home / "kit-state.json"
+        state = json.loads(state_path.read_text())
+        state["kitVersion"] = "1.2.0"
+        write_json(state_path, state)
+        config = self.config()
+        for p in config["daemon"]["agentProfiles"]:
+            if p["id"].startswith("kit_orchestrator"):
+                p["systemPrompt"] = "v1.2.0 contract"
+        write_json(self.config_path, config)
+        before = state_path.read_bytes()
+        plan = self.run_script("upgrade.py", "--plan")
+        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.2.0", "1.3.0"))
+        self.assertIn("kit_orchestrator_neon", plan["profiles"]["update"])
+        result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
+        self.assertEqual(result["status"], "upgraded")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.3.0")
+        self.run_script("upgrade.py", "--rollback")
+        self.assertEqual(json.loads(state_path.read_text()), json.loads(before))
+        self.assertEqual(self.config(), config)
 
     def test_upgrade_plan_ignores_runtime_fields_and_normalizes_packs(self):
         self.install()
@@ -892,7 +1063,7 @@ export async function connectToDaemon(options) {
         self.assertEqual(result["status"], "upgraded")
         state_path = self.paseo_home / "kit-state.json"
         state = json.loads(state_path.read_text())
-        self.assertEqual(state["kitVersion"], "1.2.0")
+        self.assertEqual(state["kitVersion"], "1.3.0")
         self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
         self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
@@ -928,7 +1099,7 @@ export async function connectToDaemon(options) {
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")}
         self.assertEqual(len(profiles), 9)
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.2.0")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.3.0")
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(self.config(), old_config)
@@ -949,7 +1120,7 @@ export async function connectToDaemon(options) {
             before = tree_snapshot(self.root)
             repo_before = tree_snapshot(ROOT)
             result = self.run_script("upgrade.py", *flags)
-            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.2.0")
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.3.0")
             self.assertEqual(before, tree_snapshot(self.root))
             self.assertEqual(repo_before, tree_snapshot(ROOT))
 

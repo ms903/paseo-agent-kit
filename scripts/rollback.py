@@ -4,12 +4,56 @@ import argparse
 import copy
 import json
 import os
+import pwd
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROBE = ROOT / "scripts/probe_capabilities.mjs"
+
+
+def isolated_paseo_home(home):
+    parts = home.parts
+    for i in range(len(parts) - 4):
+        if (parts[i:i + 3] == ("plugin-data", "antigravity-accounts", "profiles")
+                and len(parts) == i + 5 and parts[-1] == "kit-home"):
+            return Path(*parts[:i])
+    return None
+
+
+def default_paseo_home(env=os.environ):
+    return env.get("PASEO_HOME") or str(isolated_paseo_home(Path.home()) or Path.home() / ".paseo")
+
+
+def default_home_dir(paseo_home=None, env=os.environ):
+    home = Path.home()
+    paseo = Path(paseo_home or default_paseo_home(env)).expanduser()
+    if (isolated_paseo_home(home) is not None
+            or home.is_relative_to(paseo / "plugin-data/antigravity-accounts/profiles")):
+        state = paseo / "kit-state.json"
+        if state.is_file():
+            value = read_json(state).get("homeDir")
+            if isinstance(value, str) and value.strip():
+                return value
+        return pwd.getpwuid(os.getuid()).pw_dir
+    return str(home)
+
+
+def agent_tools_enabled(daemon, paseo_version):
+    tools = daemon.get("tools")
+    mcp = daemon.get("mcp")
+    mcp = mcp if isinstance(mcp, dict) else {}
+    legacy_disabled = mcp.get("enabled") is False or mcp.get("injectIntoAgents") is False
+    if isinstance(tools, dict):
+        if tools.get("enabled") is False or (isinstance(tools.get("groups"), dict)
+                                             and tools["groups"].get("orchestration") is False):
+            return False
+        return not ("enabled" not in tools and legacy_disabled)
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", paseo_version or "")
+    modern = match and tuple(map(int, match.groups())) >= (0, 19, 0)
+    return not legacy_disabled and (bool(modern) or mcp.get("injectIntoAgents") is True)
 
 
 class KitError(RuntimeError):

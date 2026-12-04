@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.0 — 2026-12-04
+
+- 封禁 AGY 内置子代理、工作流、定时与非守护后台任务，主控派单即收尾。
+- 修复 Paseo 0.19.1 公开 Client API 探测、隔离 HOME 默认目录和 daemon.tools 开关兼容；保持脱敏与只读契约。
+- 同步默认 steer/持久化 queue、localhost 端口预览与 Tunnel、工作区元数据及脏 worktree 归档保护；配额判断覆盖当前及可切换账号。
+- 增补新旧连接、工具开关、隔离账号与 v1.2.0 → v1.3.0 升级回滚测试；10 个外部技能锁定不变。
+
 ## v1.2.0 — 2026-11-29
 
 - 新增 Frontend-Gemini，共 9 个角色 Profile；前端与审美一律派 Gemini（常规 neon xhigh / 重要 carbon high / 轻量 hydrogen high），禁止 GPT 承接视觉实现或审美裁决；全栈后端归 Developer，前端纯非视觉逻辑与测试由主控按耦合度灵活分配。单账号配额阻塞如实报 BLOCKED，不降级回 GPT。

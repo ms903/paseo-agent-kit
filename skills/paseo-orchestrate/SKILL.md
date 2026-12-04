@@ -23,16 +23,18 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
 - **L3 启动后**：记录 `l3UserApproved=true`，使用完整黑板（`01-spec.md` + `plan_rev` 权威计划），worktree 按第 7 节判断；Planner-GPT 只指真实隐患与更简路径，不写长篇论文。
 - **不降档**：所有 Profile 的 thinkingOptionId 保持不变，靠减少会话与上下文提速。
 
-只读探索可优先利用 Antigravity 内置轻量 research 子代理（免 Paseo 冷启动）。外部 Worker 必须附精准上下文包：精确路径+行号、相关调用者、不变量、可写范围、plan_rev、测试命令、停止条件、回报与输出预算；禁止让 Worker 从头通读全仓。实现回报只给改动、证据与实际阻碍，完整日志落盘不灌会话。
+严禁调用 AGY 原生子代理与编排/定时工具（invoke_subagent、define_subagent、manage_subagents、send_message、run_workflow、swarm、AGY 内置 schedule），严禁留未设 IsDaemon: true 的后台命令挂住当前 Turn；Paseo antigravity 适配器的 deferTurnOnRunningTools 会强行挂起主会话 Turn，导致子 Agent 完成通知退化进 queue 排队。小范围自查由主控直接用 read_file 或秒级同步命令，跨文件大范围只读探索或需独立上下文时一律走 Paseo create_agent（如 Fast-Worker、Planner-GPT、Researcher-Grok）。派单即收尾（Fire-and-End-Turn）：调用 create_agent / send_agent_prompt 派出异步子 Agent 后，完成同批次必要并行派单与状态落盘即止，必须立即结束当前回合回到 idle，绝不边等 Paseo 子 Agent 边跑本地耗时操作。支持同批并行派发多个 Paseo 子 Agent（活跃上限 3–5）：主控在同一回合内（优先同一步并行调用 create_agent）一次性发完本批全部派单并完成必要的最小状态落盘后，立即结束当前回合回到 idle。禁止的是派完本批后继续调用 AGY 内置子代理或跑耗时本地命令占住回合，绝不限制同批次多个子 Agent。多个子 Agent 陆续回调唤醒主控时，若同批其余子 Agent 仍在运行且无需立即干预，仅落盘/归档已完成者即刻再次结束回合回 idle 等待剩余通知，禁止轮询死等。即便极快子 Agent 在发完同批其余派单的 1–2 秒内先完成，Paseo 0.19.1 也会安全暂存进宿主机持久化 queue，主控一收尾即刻接住。外部 Worker 必须附精准上下文包：精确路径+行号、相关调用者、不变量、可写范围、plan_rev、测试命令、停止条件、回报与输出预算；禁止让 Worker 从头通读全仓。实现回报只给改动、证据与实际阻碍，完整日志落盘不灌会话。
 
 ### 审美与前端硬路由
 
-审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity-worker/gemini-4-neon-xhigh，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity-worker/gemini-4-carbon-high（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen-high）。全栈后端 API/数据/算法归 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity-worker 单账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
+审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity-worker/gemini-4-neon-xhigh，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity-worker/gemini-4-carbon-high（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen-high）。全栈后端 API/数据/算法归 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity-worker 当前及可切换账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
 
 ## 2. 自主命名 Session 与 Workspace
 
-- **Workspace（首轮确立主题即主动改名）**：新建专用 workspace 时 create_workspace 直接传 6–18 字清晰 title。已有当前 workspace 在首轮确立主题时，只要 title 为空（null），或明显是 Paseo 自动截断的用户首句原始提示词（口语提问/指令长句、末尾截断、与本轮首条消息前段重合），或属于本任务新建/独占工作区且标题仍是旧占位名，必须立即调用 rename_workspace({ title: "<6–18字清晰主题>" })；省略 workspaceId 即改当前 workspace，不等 title == null。唯一保留不覆盖的例外：多任务长期共用的常驻共享工作区，且 title 明显是人工设定的简短常驻名（非用户首句截断），且用户未要求改名。跨会话恢复一律从 `state.json` 读 `workspaceId`。**防侧边栏空壳项目污染铁律**：为 Validator（`/tmp/paseo-verify-...`）或 Researcher-Grok（独立空目录）调用 `create_workspace(isolation: "local", path: "/tmp/...")` 时，必须显式传入当前已有项目的 `projectId`（从 `list_workspaces` 获取），避免 Paseo 0.18.1 自动在侧边栏注册新的顶层 Project 并在 `archive_workspace` 后残留空壳；**默认省略 `background`（不要传 `background: true`，含临时 workspace 及其子 Agent）**，确保用户在界面与 subagent 栏能实时看到运行中的子 Agent（仅用户明确要求后台静默时才传 `background: true`）。
+- **Workspace（首轮确立主题即主动改名）**：新建专用 workspace 时 create_workspace 直接传 6–18 字清晰 title。已有当前 workspace 在首轮确立主题时，只要 title 为空（null），或明显是 Paseo 自动截断的用户首句原始提示词（口语提问/指令长句、末尾截断、与本轮首条消息前段重合），或属于本任务新建/独占工作区且标题仍是旧占位名，必须立即调用 rename_workspace({ title: "<6–18字清晰主题>" })；省略 workspaceId 即改当前 workspace，不等 title == null。唯一保留不覆盖的例外：多任务长期共用的常驻共享工作区，且 title 明显是人工设定的简短常驻名（非用户首句截断），且用户未要求改名。跨会话恢复一律从 `state.json` 读 `workspaceId`。**防侧边栏空壳项目污染铁律**：为 Validator（`/tmp/paseo-verify-...`）或 Researcher-Grok（独立空目录）调用 `create_workspace(isolation: "local", path: "/tmp/...")` 时，必须显式传入当前已有项目的 `projectId`（从 `list_workspaces` 获取），避免 Paseo 0.18.1+ / 0.19.1 自动在侧边栏注册新的顶层 Project 并在 `archive_workspace` 后残留空壳；**默认省略 `background`（不要传 `background: true`，含临时 workspace 及其子 Agent）**，确保用户在界面与 subagent 栏能实时看到运行中的子 Agent（仅用户明确要求后台静默时才传 `background: true`）。
 - **Session（`update_agent({ agentId, name })`）**：读 `$PASEO_AGENT_ID` 定位自身（缺失则静默跳过）；在主题确立与关键阶段转换（如 `(待确认)` / `(长任务监控中)` / `(待收尾)`）优先更新自己的 Session 名；派生子 Agent 统一加角色前缀（`[Frontend]` / `[Plan-GPT]` / `[Dev]` / `[Verify]` / `[Research]`）。
+
+补充：Paseo 0.18.2（#11166）支持 update_workspace({ workspaceId?, title?, metadata? })，可在改名同时写入 plan_rev、issues、summary 等结构化元数据；单独改名仍可用 rename_workspace。
 
 ## 3. 持久化黑板与单一权威计划（`plan_rev`）
 
@@ -41,16 +43,16 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
 - **一份权威计划、两层阅读**：`03-final-plan.md` **顶部**为 1–2 屏内可 2 分钟拍板的人类决策版（30 秒 4 句速览 + 必要 Non-Goals + 实质分歧/重大决策表 + 3–7 步意图化步骤 + 带编号 `AC-*` 的人类预期结果 + 明确拍板点），**下方**为详细任务与接口规格；与 `04-verify-plan.md` 共用 `plan_rev`（如 `rev-1`）。
 - **L3 门禁 2 锁死**：用户明确批准后将 `approved_plan_rev` 写入 `state.json`（L3 档即使待拍板问题为 0 亦须等用户明示批准）。凡改变范围、外部行为、共享接口、指标口径、费用预算或 Non-Goals，必须递增 `plan_rev`、同步更新顶部摘要并重新取得批准。
 
-## 4. 派发子 Agent 铁律（Paseo 0.18.1 精确映射）
+## 4. 派发子 Agent 铁律（Paseo 0.19.1 精确映射）
 
 1. 派工前调用 `list_profiles`，按**稳定 Profile ID（`kit_*`）+ 期望 Provider** 选人，避免误撞同名旧 Profile。
 2. 显式映射字段传入 `create_agent`（无 `profile` 参数）：
    - `provider`: `<profile.provider>/<profile.model>`
    - `settings.modeId`: `<profile.modeId>`（缺失则省略）
    - `settings.thinkingOptionId`: `<profile.thinkingOptionId>`
-   - `settings.features`: `<profile.options>`（**通用 ACP 必含 `auto_accept: false`**；Codex Worker 必含 `plan_mode: false, service_tier: "default", features: { multi_agent_v2: false }`；`Planner-GPT` 必含 `sandbox_mode: "read-only"`）
+   - `settings.features`: `<profile.options 或 profile.featureValues>`（**通用 ACP 必含 `auto_accept: false`**；Codex Worker 必含 `plan_mode: false, service_tier: "default", features: { multi_agent_v2: false }`；`Planner-GPT` 必含 `sandbox_mode: "read-only"`）
    - `settings.systemPrompt`: `<profile.systemPrompt>`
-3. **通用 ACP 双保险**：Paseo 0.18.1 通用 ACP（`antigravity-worker` / `grok-worker`）不转发 `systemPrompt`，派发时**必须将角色边界、可写范围、停止条件与回报格式直接内联进 `initialPrompt`**，并引用 `approved_plan_rev` 与绝对路径。
+3. **通用 ACP 双保险**：Paseo 0.18.1+ / 0.19.1 通用 ACP（`antigravity-worker` / `grok-worker`）不转发 `systemPrompt`，派发时**必须将角色边界、可写范围、停止条件与回报格式直接内联进 `initialPrompt`**，契约必须明确包含“禁调 `paseo` CLI 与任何内置子代理/工作流/非守护后台任务”，并引用 `approved_plan_rev` 与绝对路径。
 4. 并发上限：同时活跃写者/调研 Worker 控制在 3–5 以内；所有跨模型/跨 worktree 并行统一由主控派发，禁止 Worker 二级调用 `create_agent`。
 5. **Codex Worktree 提交提示**：Codex `workspace-write` 沙箱将位于主仓 `.git/worktrees/<slug>` 的元数据目录挂载为只读；在 `auto-review` 模式下派发 worktree 内的写代码任务时，应在任务包中说明本地 `git add / git commit / git merge` 需使用 `sandbox_permissions="require_escalated"` 经 `auto-review` 审核执行，避免首次提交因只读 `.git` 误报 `BLOCKED`。
 
@@ -69,6 +71,8 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
 - **Subagent 归档**：一次性 Planner / Researcher / 快验 / Astra 诊断在收齐证据入黑板后即 `archive_agent`；待返工 Developer 与待复测 Validator 有界保留空闲（`PASS` 或熔断即归档）；主控最后归档（先逐个清完跨 worktree 与开标签子 Agent，防解绑成孤儿）；已归档是终态，严禁再发消息。
 - **Worktree / Workspace 5 步收尾**：① 唯一保留产物从源头外置或提前停写交接，核查含排队/数组任务在内的远端作业全路径；② 单分支目标前移或多分支冲突一律先在**独立集成分支**合成并跑完整终验；③ 获用户许可后更新目标分支，在 `state.json` 记明实际合入 SHA 与分支去向（`merged` / `kept` / `abandoned`）；④ 共享主工作区只调 `archive_agent`；专用 worktree 归档前必先调 `list_workspaces(includeBackground: true)` 查无共享引用（防 `teardown` 误停共享服务）再调 `archive_workspace`；⑤ 检查 `removedDirectory` 及 `git worktree list`，外部已自动归档报 `Workspace not found` 时核对持久产物即可。
 
+Paseo 0.19.0（#11430）的 archive_workspace 默认不传 force: true；脏改动保护会自动保留含未提交改动的 worktree，返回 removedDirectory: false 与 directoryLeftBehind。核查持久产物已外置且无共享引用后再收尾。
+
 ## 7. Git 分支与 Worktree 硬约束
 
 Worktree 默认不开：单任务顺序开发且主目录干净时直接在当前仓切分支。仅四种情况开独立 worktree：① 多 Worker 并行写代码；② 主目录有未提交脏改动；③ 同时运行多套服务预览或长周期实验；④ 用户明确要求隔离。
@@ -77,4 +81,4 @@ Worktree 禁 editable install 指回主仓，唯一产物外置；归档前查 l
 
 ## 8. 主控消息投递
 
-Worker 执行中，新增约束/纠偏直接影响当前正在写的文件或方向时立即用 steer 注入当前回合；若随后异常中断/被取消导致 steer 丢失，恢复时补发一次。下一阶段独立任务，或不应打扰当前即将收尾的回合，用默认 queue。Worker 明显走偏、改错范围或正在跑耗时错误命令，立即 interrupt 止损。
+Paseo 0.19.1（#11915）与 0.19.0（#11583 / #11424）：Agent 间 send_agent_prompt 与子 Agent notifyOnFinish 默认均为 steer，目标 Provider 不支持实时 steer 时自动退回宿主机持久化的 queue 等待回合结束，不再误中断运行中回合；主控须查看返回 guidance 判断是已注入当前回合还是排队等待。若消息必须送达且不应打扰即将收尾的回合或系下一阶段任务，显式传 activeTurnBehavior: "queue"；跑偏止损传 activeTurnBehavior: "interrupt"，会按序携带此前已排队的 agent 消息。子 Agent 已主动调 send_agent_prompt 汇报时 Paseo 自动跳过重复完成通知。

@@ -9,6 +9,7 @@ import stat
 import sys
 
 sys.dont_write_bytecode = True
+from rollback import default_paseo_home, default_home_dir, agent_tools_enabled
 from rollback import DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_check
 from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs
 
@@ -72,6 +73,8 @@ def profile_security_errors(profile, template):
 
 
 def verify(args):
+    if args.home_dir is None:
+        args.home_dir = default_home_dir(args.paseo_home)
     _, packs = selected_packs(args.packs, args.lock_file)
     home = Path(args.paseo_home).expanduser().resolve()
     home_dir = Path(args.home_dir).expanduser().resolve()
@@ -95,7 +98,7 @@ def verify(args):
         errors.append("CONFIG_PERMISSIONS")
     if not capabilities.get("daemonReachable"):
         errors.append("DAEMON_UNREACHABLE")
-    if daemon.get("mcp", {}).get("injectIntoAgents") is not True:
+    if not agent_tools_enabled(daemon, capabilities.get("paseoVersion")):
         errors.append("MCP_INJECTION_NOT_ENABLED")
     catalog = provider_catalog(capabilities)
     workers = []
@@ -186,6 +189,7 @@ def verify(args):
             "daemonVersion": capabilities.get("daemonVersion"), "configExists": exists,
             "configPermissions": oct(mode) if mode is not None else None,
             "schema": validation, "injectIntoAgents": safe_boolean(daemon.get("mcp", {}).get("injectIntoAgents")),
+            "agentToolsEnabled": agent_tools_enabled(daemon, capabilities.get("paseoVersion")),
             "autoArchiveAfterMerge": safe_boolean(daemon.get("autoArchiveAfterMerge")),
             "availableCommands": available, "daemonReachable": capabilities.get("daemonReachable", False),
             "workers": workers, "kitProfiles": kit_profiles,
@@ -197,8 +201,8 @@ def verify(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--paseo-home", default=os.environ.get("PASEO_HOME", str(Path.home() / ".paseo")))
-    parser.add_argument("--home-dir", default=str(Path.home()))
+    parser.add_argument("--paseo-home", default=default_paseo_home())
+    parser.add_argument("--home-dir", default=None)
     parser.add_argument("--cwd", default=str(ROOT))
     parser.add_argument("--packs", default="core")
     parser.add_argument("--lock-file", default=str(ROOT / "kit.lock.json"))

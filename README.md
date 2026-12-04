@@ -45,20 +45,22 @@ python3 scripts/verify_setup.py
 python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```
 
-## v1.2.0 升级与修复
+## v1.3.0 升级与修复
+
+适配 Paseo 0.19.1：公开 Client API 零写盘探测，隔离账号 HOME 自动回溯真实目录，按 daemon.tools / 旧 MCP 配置判断 agentToolsEnabled。AGY 禁用内置子代理与非守护后台任务；主控派单即收尾。消息默认 steer，不支持时持久化 queue；预览直接打开 localhost 实际端口。详见 docs/DESIGN_v2.7.md。
 
 现在有 **9 个角色 Profile**：Orchestrator、Orchestrator-Carbon、Developer、Frontend-Gemini、Validator、Fast-Worker、Planner-GPT、Specialist-Astra、Researcher-Grok。Planner-Gemini 自动退役清理，回滚可恢复；宿主自定义 Profile 保留。L1 单轻量 Worker、主控直验；L2 按领域路由选 Frontend-Gemini 或 Developer，Planner-GPT 与 Validator 按需启用；L3 必须先取得用户明示同意，单 Planner-GPT 挑刺。所有思考档位不变，worktree 默认不开。
 
-审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity-worker/gemini-4-neon-xhigh，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity-worker/gemini-4-carbon-high（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen-high）。全栈后端 API/数据/算法归 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity-worker 单账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
+审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity-worker/gemini-4-neon-xhigh，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity-worker/gemini-4-carbon-high（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen-high）。全栈后端 API/数据/算法归 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity-worker 当前及可切换账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
 
 Workspace 命名修复：Paseo 自动把截断的用户首句写入 title，因此不再仅等 title 为 null；首轮确立主题即主动改掉截断提示词或任务独占区旧占位名，新建专用区直接传 6–18 字 title。仅保留用户未要求改名的长期共享区人工简短常驻名。`rename_workspace({ title: "<6–18字清晰主题>" })` 省略 workspaceId 即改当前区；跨会话从 state.json 恢复 workspaceId。
 
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v1.2.0 --json
+python3 scripts/upgrade.py --plan --to v1.3.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
-python3 scripts/upgrade.py --apply --to v1.2.0 --no-fetch
+python3 scripts/upgrade.py --apply --to v1.3.0 --no-fetch
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
@@ -68,3 +70,5 @@ python3 scripts/upgrade.py --rollback
 `--packs`、`--install-external-skills`、`--disable-auto-archive` 显式值优先于状态账本；对应 `--no-install-external-skills` / `--no-disable-auto-archive` 可关闭。`--skip-tests` 跳过升级前测试，终验仍强制执行。`--keep-history 5` 控制历史清理，保留日志引用的备份和缓存不会被删除。`--fetch` 是显式网络操作，会写 Git 元数据；不带它的 check/plan 严格零写盘。新安装可加 `install.py --verify` 在终验失败时自动回滚。
 
 状态账本 `~/.paseo/kit-state.json` 和事务记录均为 0600；缓存位于 `~/.paseo/kit-cache/external/<repoHash16>-<commit12>/`。无账本的 v1.0.0 从最新成功收据或已有配置推断。真机执行前先审阅脱敏计划，不输出配置原文或环境变量。
+
+本地实例探测认证依次选择目标地址密码、本地凭据、`PASEO_PASSWORD`。已有本地凭据时不会被无关的环境密码覆盖；只有目标地址无密码且本地凭据不存在时才使用环境密码。
