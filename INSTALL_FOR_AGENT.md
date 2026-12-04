@@ -48,22 +48,22 @@ python3 scripts/verify_setup.py
 - 三侧 CLI（Antigravity / Codex / Grok）技能目录软链与发现状态，以及检测到的既有实体 Skill 目录
 - 事务日志路径（用于日后按需精准回滚）
 
-## v1.3.0 升级与修复
+## v1.4.0 升级与修复
 
-适配 Paseo 0.19.1：公开 Client API 零写盘探测，隔离账号 HOME 自动回溯真实目录，按 daemon.tools / 旧 MCP 配置判断 agentToolsEnabled。AGY 禁用内置子代理与非守护后台任务；主控派单即收尾。消息默认 steer，不支持时持久化 queue；预览直接打开 localhost 实际端口。详见 docs/DESIGN_v2.7.md。
+适配 Paseo 0.19.1：公开 Client API 零写盘探测，隔离账号 HOME 自动回溯真实目录，按 daemon.tools / 旧 MCP 配置判断 agentToolsEnabled。Paseo-Lead 与外部 Worker 禁用内置子代理与非守护后台任务；可选 AGY-Orchestrator 保留内部 Planner + Hydrogen Executor 执行闭环；主控派单即收尾。消息默认 steer，不支持时持久化 queue；预览直接打开 localhost 实际端口。详见 docs/DESIGN_v2.8.md。
 
-现在有 **9 个角色 Profile**：Orchestrator、Orchestrator-Carbon、Developer、Frontend-Gemini、Validator、Fast-Worker、Planner-GPT、Specialist-Astra、Researcher-Grok。Planner-Gemini 自动退役清理，回滚可恢复；宿主自定义 Profile 保留。L1 单轻量 Worker、主控直验；L2 按领域路由选 Frontend-Gemini 或 Developer，Planner-GPT 与 Validator 按需启用；L3 必须先取得用户明示同意，单 Planner-GPT 挑刺。所有思考档位不变，worktree 默认不开。
+现在有 **13 个角色 Profile**：Paseo-Lead (Neon / Carbon)、可选 AGY-Orchestrator (Neon / Carbon / Argon)、Neon-Worker、Developer、Frontend-Gemini、Validator、Fast-Worker、Planner-GPT、Specialist-Astra、Researcher-Grok。零新增 Provider，全部使用原生 antigravity / codex / grok；升级自动清理 codex-worker / antigravity-worker / grok-worker，回滚完整恢复。Ultra 20x 下 Neon-Worker 承接长文综合与常规非审美实现，Hydrogen 负责高并发探路；GPT 聚焦硬契约和验收。Planner-Gemini 自动退役清理，回滚可恢复；宿主自定义 Profile 保留。L1 单轻量 Worker、主控直验；L2 按领域路由选 Neon-Worker、Frontend-Gemini 或 Developer，Planner-GPT 与 Validator 按需启用；L3 必须先取得用户明示同意，单 Planner-GPT 挑刺。所有思考档位不变，worktree 默认不开。
 
-审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity-worker/gemini-4-neon-xhigh，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity-worker/gemini-4-carbon-high（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen-high）。全栈后端 API/数据/算法归 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity-worker 当前及可切换账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
+审美与前端严禁交给 GPT：凡涉及审美、UI/UX、前端页面/组件/样式/布局/动效、SVG/交互可视化、PPT 视觉版式，一律派 Gemini 侧；常规派 Frontend-Gemini（antigravity/gemini-4-neon，thinkingOptionId: xhigh），重要/核心/高视觉要求任务主控显式升 antigravity/gemini-4-carbon（thinkingOptionId: high），边界清晰的小样式快改可用 Fast-Worker（gemini-4-hydrogen）。常规非审美实现优先 Neon-Worker，后端 API/数据/算法硬契约与复杂修复交 Developer (GPT-6.1 Sol)；前端纯逻辑 TS 状态/单测/构建验证由主控按耦合度灵活决定，可交 Gemini 一气呵成，或按清晰接口拆给 GPT Developer/Validator 跑非视觉逻辑/测试，绝不让 GPT 写 UI 视觉代码或做审美评判。antigravity 当前及可切换账号撞配额时如实报 BLOCKED 交用户拍板，绝不偷偷降级回 GPT 写前端/审美。
 
 Workspace 命名修复：Paseo 自动把截断的用户首句写入 title，因此不再仅等 title 为 null；首轮确立主题即主动改掉截断提示词或任务独占区旧占位名，新建专用区直接传 6–18 字 title。仅保留用户未要求改名的长期共享区人工简短常驻名。`rename_workspace({ title: "<6–18字清晰主题>" })` 省略 workspaceId 即改当前区；跨会话从 state.json 恢复 workspaceId。
 
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v1.3.0 --json
+python3 scripts/upgrade.py --plan --to v1.4.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
-python3 scripts/upgrade.py --apply --to v1.3.0 --no-fetch
+python3 scripts/upgrade.py --apply --to v1.4.0 --no-fetch
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级

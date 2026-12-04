@@ -27,6 +27,8 @@ description: Pack A 领域扩展包：AI 科研、深度学习模型训练、消
 - **数据图与消融/训练曲线**：默认启用 `scientific-visualization` 作为出图合同（色盲友好配色 + 非颜色第二编码、期刊尺寸快照、矢量 PDF/SVG 与高 DPI）；遇库 API 查 `matplotlib` / `seaborn`；ML 曲线/消融/热力图取 `academic-plotting` **仅数据图章节**（禁用不可复现的 AI 生图架构图）。按图型决定误差条（SD/SE/CI 与样本量 $n$）与双格式导出，不强求探索草图双导出、不给纯 loss 曲线硬塞误差条。
 - **科研正文与审稿**：正式论文与实验正文用 `scientific-writing`（证据 ID 绑定、保留阴性结果）；独立方法学与统计审稿用 `scientific-critical-thinking`（供 Validator / Specialist-Astra）。
 
+- **论文双模型分工**：Related Work / 多篇 PDF 文献矩阵交 Neon-Worker 或 Carbon；Method 公式张量核对与 Rebuttal 辩驳交 Developer / Planner-GPT / Specialist-Astra。必须绑定 results.jsonl 的 run_id + metric_key，严防高思考档猜数；Gemini 核事实后去官腔收口。
+
 ## 4. 长周期训练与 HPC 作业（`cityu-hpc` / `eehpc`）巡检
 
 - 获授权提交作业后，在持久黑板登记：**集群名 + `job_id` + 作业目录/脚本/输入/日志/输出全路径 + `heartbeat_id`**。

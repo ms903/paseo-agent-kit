@@ -22,10 +22,7 @@ from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json,
 
 SKILL_ROOTS = {"codex": ".codex/skills", "antigravity": ".gemini/config/skills",
                "grok": ".grok/skills"}
-ACP_MODE_PRIORITIES = {
-    "kit_fast_worker_hydrogen": ["default", "auto", "accept-edits"],
-    "kit_frontend_gemini": ["accept-edits", "default", "auto"],
-}
+LEGACY_PROFILE_NAMES = ("Orchestrator", "Orchestrator-Carbon")
 FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
               "after_profiles_write", "after_reload2", "after_skills_link")
 
@@ -123,8 +120,15 @@ def thinking_ids(model):
         return model["thinkingOptionIds"]
     values = model.get("thinkingOptions", [])
     if isinstance(values, str):
-        return [part.strip() for part in values.split(",")]
+        return [part.strip() for part in values.split(",")
+                if part.strip() and part.strip().lower() != "none"]
     return [item["id"] if isinstance(item, dict) else item for item in values]
+
+
+def valid_thinking(profile, model):
+    ids = thinking_ids(model)
+    thinking = profile.get("thinkingOptionId")
+    return (thinking in ids) if ids else (thinking is None)
 
 
 def profile_readiness(profile, capabilities, cli_models=None, template=None):
@@ -137,15 +141,12 @@ def profile_readiness(profile, capabilities, cli_models=None, template=None):
     model = next((item for item in provider.get("models", []) if item["id"] == profile.get("model")), None)
     if model is None:
         reasons.append("model_unverified")
-    elif profile.get("thinkingOptionId") not in thinking_ids(model):
+    elif not valid_thinking(profile, model):
         reasons.append("thinking_unverified")
     modes = [mode["id"] for mode in provider.get("modes", [])]
     mode = profile.get("modeId")
     if template and template.get("modeId"):
         mode_unverified = mode != template["modeId"] or mode not in modes
-    elif profile["id"] in ACP_MODE_PRIORITIES:
-        mode_unverified = (not mode or mode == "full-access"
-                           or mode not in ACP_MODE_PRIORITIES[profile["id"]] or mode not in modes)
     else:
         mode_unverified = bool(mode) and mode not in modes
     if mode_unverified:
@@ -153,7 +154,7 @@ def profile_readiness(profile, capabilities, cli_models=None, template=None):
     if cli_models is not None and profile["provider"] in cli_models:
         measured = cli_models[profile["provider"]]
         match = next((m for m in measured if m["id"] == profile.get("model")), None)
-        if match is None or profile.get("thinkingOptionId") not in thinking_ids(match):
+        if match is None or not valid_thinking(profile, match):
             reasons.append("cli_catalog_unverified")
     return {"id": profile["id"], "provider": profile["provider"],
             "status": "pending_enable" if reasons else "enabled", "reasons": reasons}
@@ -164,14 +165,7 @@ def measured_profiles(templates, capabilities, cli_models):
     catalog = provider_catalog(capabilities)
     for profile in profiles:
         modes = [item["id"] for item in catalog.get(profile["provider"], {}).get("modes", [])]
-        priorities = ACP_MODE_PRIORITIES.get(profile["id"])
-        if priorities:
-            chosen = next((mode for mode in priorities if mode in modes), None)
-            if chosen:
-                profile["modeId"] = chosen
-            else:
-                profile.pop("modeId", None)
-        elif profile.get("modeId") not in modes:
+        if profile.get("modeId") not in modes:
             profile.pop("modeId", None)
         if profile["id"] == "kit_researcher_grok":
             profile.pop("modeId", None)
@@ -319,12 +313,12 @@ def install(args):
     old_providers = config.get("agents", {}).get("providers", {})
     for worker, parent in (("antigravity-worker", "antigravity"), ("grok-worker", "grok")):
         environment = old_providers.get(parent, {}).get("env")
-        if environment:
+        if worker in workers and environment:
             workers[worker]["env"] = copy.deepcopy(environment)
     old_profiles = config.get("daemon", {}).get("agentProfiles", [])
     ids = {p["id"] for p in templates}
     ids.update(remove_ids)
-    legacy_names = {p["name"] for p in templates}
+    legacy_names = {p["name"] for p in templates} | set(LEGACY_PROFILE_NAMES)
     if args.replace_legacy_profiles:
         ids.update(p["id"] for p in old_profiles if p.get("name") in legacy_names)
     absent_containers = []
@@ -380,7 +374,7 @@ def install(args):
         capabilities = probe(home, args.cwd, args.probe_script)
         receipt["agentToolsEnabled"] = agent_tools_enabled(config.get("daemon", {}), capabilities.get("paseoVersion"))
         cli_models = {}
-        for provider in workers:
+        for provider in dict.fromkeys(p["provider"] for p in templates):
             try:
                 result = command_json([args.paseo_bin, "provider", "models", provider, "--thinking",
                                        "--json", "--home", home], "MODEL_CATALOG")

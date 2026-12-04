@@ -14,7 +14,6 @@ from rollback import DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_che
 from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs
 
 PROTECTED_SKILLS = ("frontend-design", "deep-learning-training", "cityu-hpc", "eehpc", "codex-ppt")
-WORKERS = ("codex-worker", "antigravity-worker", "grok-worker")
 
 
 def safe_boolean(value):
@@ -58,16 +57,21 @@ def profile_security_errors(profile, template):
     options = profile.get("options", {})
     if profile["provider"] != template["provider"]:
         reasons.append("provider_mismatch")
-    if template["provider"] in ("antigravity-worker", "grok-worker"):
+    if profile["id"] == "kit_researcher_grok":
         if options.get("auto_accept") is not False:
             reasons.append("auto_accept_not_false")
-    if template["provider"] == "codex-worker":
+    if profile["id"] in ("kit_developer_sol61", "kit_validator_sol61",
+                          "kit_planner_gpt", "kit_specialist_astra"):
+        if profile.get("thinkingOptionId") == "ultra":
+            reasons.append("ultra_delegation_forbidden")
+        if profile.get("modeId") == "full-access":
+            reasons.append("full_access_mode")
         if options.get("features", {}).get("multi_agent_v2") is not False:
             reasons.append("multi_agent_v2_not_false")
         if profile["id"] in ("kit_planner_gpt", "kit_validator_sol61"):
             if options.get("sandbox_mode") != template["options"]["sandbox_mode"]:
                 reasons.append("sandbox_mode_mismatch")
-    if template["provider"] == "antigravity-worker" and profile.get("modeId") == "full-access":
+    if profile["id"] in ("kit_worker_neon", "kit_frontend_gemini", "kit_fast_worker_hydrogen") and profile.get("modeId") == "full-access":
         reasons.append("full_access_mode")
     return ["PROFILE_SECURITY_DRIFT:" + profile["id"] + ":" + reason for reason in reasons]
 
@@ -104,7 +108,10 @@ def verify(args):
     workers = []
     configured = config.get("agents", {}).get("providers", {})
     templates = read_json(ROOT / "config/worker-providers.template.json")
-    for worker in WORKERS:
+    for provider_id in read_json(args.lock_file).get("deprecatedProviders", []):
+        if provider_id in configured:
+            errors.append("DEPRECATED_KIT_PROVIDER:" + provider_id)
+    for worker in templates:
         entry, measured = configured.get(worker, {}), catalog.get(worker, {})
         valid = all(entry.get(key) == value for key, value in templates[worker].items())
         if worker == "codex-worker" and "env" in entry:

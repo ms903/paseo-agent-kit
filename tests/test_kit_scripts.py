@@ -68,15 +68,16 @@ class KitScriptsTest(unittest.TestCase):
         self.templates = json.loads((ROOT / "config/agent-profiles.template.json").read_text())
         self.capabilities = {"daemonReachable": True, "paseoVersion": "0.18.1", "daemonVersion": "0.18.1",
                              "providers": []}
-        for provider in ("antigravity", "codex-worker", "antigravity-worker", "grok-worker"):
+        for provider in ("antigravity", "codex", "grok"):
             models = {}
             for profile in self.templates:
                 if profile["provider"] == provider:
                     model = models.setdefault(profile["model"], {"id": profile["model"], "thinkingOptions": []})
-                    option = {"id": profile["thinkingOptionId"]}
-                    if option not in model["thinkingOptions"]:
+                    option = {"id": profile["thinkingOptionId"]} if "thinkingOptionId" in profile else None
+                    if option and option not in model["thinkingOptions"]:
                         model["thinkingOptions"].append(option)
-            modes = ["default", "accept-edits", "plan", "auto"] if provider == "antigravity-worker" else ["full-access", "auto-review"]
+            modes = {"antigravity": ["default", "accept-edits", "plan", "full-access"],
+                     "codex": ["auto-review", "full-access"], "grok": []}[provider]
             self.capabilities["providers"].append({"provider": provider, "enabled": True, "status": "ready",
                                                   "modes": [{"id": mode} for mode in modes],
                                                   "models": list(models.values())})
@@ -112,6 +113,8 @@ elif args[:2] == ['provider', 'models']:
     provider = next(p for p in catalog['providers'] if p['provider'] == args[2])
     models = [{'id': m['id'], 'thinkingOptionIds': [t['id'] for t in m['thinkingOptions']]}
               for m in provider['models']]
+    if os.environ.get('KIT_CLI_NONE'):
+        models = [{'id': m['id'], 'thinkingOptions': 'none' if not m['thinkingOptionIds'] else ','.join(m['thinkingOptionIds'])} for m in models]
     if os.environ.get('KIT_CLI_MODEL_MISMATCH'): models = []
     print(json.dumps(models))
 else: sys.exit(3)
@@ -280,19 +283,17 @@ else: sys.exit(3)
         config = self.config()
         self.assertEqual(config["daemon"]["agentProfiles"][:5], self.old_profiles)
         profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"][5:]}
-        self.assertEqual(len(profiles), 9)
-        self.assertEqual(profiles["kit_fast_worker_hydrogen"]["modeId"], "default")
+        self.assertEqual(len(profiles), 13)
+        self.assertEqual(profiles["kit_fast_worker_hydrogen"]["modeId"], "accept-edits")
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
-        self.assertEqual(profiles["kit_frontend_gemini"]["model"], "gemini-4-neon-xhigh")
+        self.assertEqual(profiles["kit_frontend_gemini"]["model"], "gemini-4-neon")
         self.assertEqual(profiles["kit_frontend_gemini"]["thinkingOptionId"], "xhigh")
-        self.assertIs(profiles["kit_frontend_gemini"]["options"]["auto_accept"], False)
+        self.assertNotIn("options", profiles["kit_frontend_gemini"])
         self.assertNotIn("modeId", profiles["kit_researcher_grok"])
         self.assertFalse(config["daemon"]["autoArchiveAfterMerge"])
         providers = config["agents"]["providers"]
-        self.assertEqual(providers["antigravity-worker"]["env"], providers["antigravity"]["env"])
-        self.assertEqual(providers["codex-worker"]["extends"], "codex")
-        self.assertNotIn("env", providers["codex-worker"])
-        self.assertNotIn("env", providers["grok-worker"])
+        self.assertEqual(providers, self.original["agents"]["providers"])
+        self.assertEqual(receipt["providers"], [])
         for key in ("backup", "journal", "receipt"):
             self.assertEqual(stat.S_IMODE(Path(receipt[key]).stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), 0o600)
@@ -359,7 +360,7 @@ else: sys.exit(3)
     def test_no_auto_rollback_leaves_journal_for_explicit_rollback(self):
         receipt = self.install("--simulate-fail-at", "after_skills_link", "--no-auto-rollback", expected=1)
         self.assertNotIn("rollback", receipt)
-        self.assertIn("codex-worker", self.config()["agents"]["providers"])
+        self.assertEqual(len(self.config()["daemon"]["agentProfiles"]), 18)
         self.run_script("rollback.py", receipt["journal"], "--no-reload")
         self.assert_original_owned()
         again = self.run_script("rollback.py", receipt["journal"], "--no-reload")
@@ -400,7 +401,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.3.0")
+        self.assertEqual(lock["kitVersion"], "1.4.0")
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -547,7 +548,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         write_json(self.config_path, self.original)
         receipt = self.install("--replace-legacy-profiles")
         profiles = self.config()["daemon"]["agentProfiles"]
-        self.assertEqual(len(profiles), 10)  # Nine kit profiles plus the preserved custom profile.
+        self.assertEqual(len(profiles), 14)  # Thirteen kit profiles plus the preserved custom profile.
         self.assertEqual(profiles[0], custom)
         self.assertFalse(any(p["id"].startswith("legacy-") for p in profiles))
         self.run_script("rollback.py", receipt["journal"])
@@ -578,7 +579,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 receipt = self.run_script("verify_setup.py", expected=1 if missing else 0)
                 self.assertEqual(receipt["ok"], not missing)
                 self.assertEqual(receipt["status"], "CORE_NOT_READY" if missing else "ready")
-                self.assertEqual(len(receipt["kitProfiles"]), 9)
+                self.assertEqual(len(receipt["kitProfiles"]), 13)
                 self.assertTrue(all(p["status"] == "enabled" and p["reasons"] == [] for p in receipt["kitProfiles"]))
                 self.assertEqual(len(receipt["legacyProfiles"]), 5)
                 planner = next(p for p in receipt["kitProfiles"] if p["id"] == "kit_planner_gpt")
@@ -590,9 +591,9 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
 
     def test_empty_modes_omit_mode_and_offline_or_missing_model_is_pending(self):
         for provider in self.capabilities["providers"]:
-            if provider["provider"] == "antigravity-worker":
+            if provider["provider"] == "antigravity":
                 provider["modes"] = []
-            if provider["provider"] == "grok-worker":
+            if provider["provider"] == "grok":
                 provider["status"] = "unavailable"
                 provider["models"] = []
         write_json(self.catalog_path, self.capabilities)
@@ -609,8 +610,8 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         self.install()
         baseline = self.config()
         missing = object()
-        cases = [(p["id"], ("provider",), "codex", "provider_mismatch") for p in self.templates]
-        for profile_id in ("kit_fast_worker_hydrogen", "kit_frontend_gemini", "kit_researcher_grok"):
+        cases = [(p["id"], ("provider",), "grok" if p["provider"] == "codex" else "codex", "provider_mismatch") for p in self.templates]
+        for profile_id in ("kit_researcher_grok",):
             cases.extend((profile_id, ("options", "auto_accept"), value, "auto_accept_not_false")
                          for value in (True, 0, missing))
         for profile_id in ("kit_developer_sol61", "kit_validator_sol61", "kit_planner_gpt", "kit_specialist_astra"):
@@ -641,10 +642,10 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
     def test_verify_rejects_acp_full_access_even_when_advertised(self):
         self.install()
         baseline = self.config()
-        provider = next(p for p in self.capabilities["providers"] if p["provider"] == "antigravity-worker")
+        provider = next(p for p in self.capabilities["providers"] if p["provider"] == "antigravity")
         provider["modes"].append({"id": "full-access"})
         write_json(self.catalog_path, self.capabilities)
-        for profile_id in ("kit_fast_worker_hydrogen", "kit_frontend_gemini"):
+        for profile_id in ("kit_worker_neon", "kit_fast_worker_hydrogen", "kit_frontend_gemini"):
             with self.subTest(profile=profile_id):
                 config = copy.deepcopy(baseline)
                 profile = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == profile_id)
@@ -667,7 +668,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
 
     def test_nonempty_modes_without_required_modes_stay_pending(self):
         for provider in self.capabilities["providers"]:
-            if provider["provider"] != "grok-worker":
+            if provider["provider"] != "grok":
                 provider["modes"] = [{"id": "unsupported"}]
         write_json(self.catalog_path, self.capabilities)
         receipt = self.install()
@@ -678,7 +679,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         self.assertIn("PROFILES_PENDING_ENABLE", verified["errors"])
         for summaries in (receipt["profiles"], verified["kitProfiles"]):
             for summary in summaries:
-                if summary["provider"] != "grok-worker":
+                if summary["provider"] != "grok":
                     self.assertEqual(summary["status"], "pending_enable")
                     self.assertIn("mode_unverified", summary["reasons"])
                     self.assertNotIn("modeId", profiles[summary["id"]])
@@ -710,7 +711,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
     def test_removed_modes_remain_unverified_after_catalog_recovers(self):
         initial = copy.deepcopy(self.capabilities)
         for provider in initial["providers"]:
-            if provider["provider"] in ("codex-worker", "antigravity-worker"):
+            if provider["provider"] in ("codex", "antigravity"):
                 provider.update(status="loading", modes=[])
         initial_path = self.root / "initial-catalog.json"
         write_json(initial_path, initial)
@@ -718,7 +719,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         receipt = self.install()
         self.assertEqual(receipt["status"], "pending_enable")
         for summary in receipt["profiles"]:
-            if summary["provider"] in ("codex-worker", "antigravity-worker"):
+            if summary["provider"] in ("codex", "antigravity"):
                 self.assertEqual(summary["status"], "pending_enable")
                 self.assertEqual(summary["reasons"], ["mode_unverified"])
             else:
@@ -727,7 +728,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
     def test_cli_model_mismatch_marks_profiles_pending(self):
         self.env["KIT_CLI_MODEL_MISMATCH"] = "1"
         receipt = self.install()
-        workers = [p for p in receipt["profiles"] if p["provider"].endswith("-worker")]
+        workers = [p for p in receipt["profiles"] if p["id"].startswith("kit_")]
         self.assertTrue(all(p["status"] == "pending_enable" for p in workers))
 
     def test_existing_worker_and_kit_profile_are_restored(self):
@@ -909,6 +910,79 @@ export function createHostClient(listen, options) {
         self.assertEqual(json.loads(closed.read_text()), {"snapshotCalls": 2, "modesLoaded": True})
         self.assertNotIn(SECRET, result.stdout + result.stderr)
 
+
+    def test_v140_legacy_provider_upgrade_and_rollback(self):
+        old_profiles = json.loads(subprocess.check_output(
+            [shutil.which("git"), "show", "057efea0c6954796b4817c5dd286eafbbacedabb:config/agent-profiles.template.json"], cwd=ROOT))
+        old_workers = json.loads(subprocess.check_output(
+            [shutil.which("git"), "show", "057efea0c6954796b4817c5dd286eafbbacedabb:config/worker-providers.template.json"], cwd=ROOT))
+        self.assertEqual(len(old_profiles), 9)
+        self.install()
+        state_path = self.paseo_home / "kit-state.json"
+        state = json.loads(state_path.read_text())
+        state["kitVersion"] = "1.3.0"
+        state["managed"]["profileIds"] = [p["id"] for p in old_profiles]
+        state["managed"]["providers"] = list(old_workers)
+        write_json(state_path, state)
+        self.original["daemon"]["agentProfiles"] = old_profiles
+        self.original["agents"]["providers"].update(old_workers)
+        write_json(self.config_path, self.original)
+        plan = self.run_script("upgrade.py", "--plan")
+        self.assertEqual(plan["fromVersion"], "1.3.0")
+        self.assertEqual(set(plan["providers"]["remove"]), set(old_workers))
+        self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
+        clean = self.config()
+        self.assertFalse(set(old_workers) & clean["agents"]["providers"].keys())
+        verified = self.run_script("verify_setup.py")
+        self.assertEqual(verified["workers"], [])
+        self.assertEqual(len(verified["kitProfiles"]), 13)
+        drift = copy.deepcopy(clean)
+        drift["agents"]["providers"].update(old_workers)
+        write_json(self.config_path, drift)
+        errors = self.run_script("verify_setup.py", expected=1)["errors"]
+        for provider in old_workers:
+            self.assertIn("DEPRECATED_KIT_PROVIDER:" + provider, errors)
+        write_json(self.config_path, clean)
+        self.run_script("upgrade.py", "--rollback")
+        self.assertEqual(self.config(), self.original)
+        self.assertEqual(json.loads(state_path.read_text()), state)
+
+    def test_v140_empty_thinking_and_cli_none(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        from install import profile_readiness, thinking_ids
+        self.assertEqual(thinking_ids({"thinkingOptions": " ,none, NONE, "}), [])
+        self.env["KIT_CLI_NONE"] = "1"
+        receipt = self.install()
+        self.assertTrue(all(p["status"] == "enabled" for p in receipt["profiles"]))
+        agy = [p for p in self.templates if p["id"].startswith("kit_agy_")]
+        self.assertEqual(len(agy), 3)
+        for template in agy:
+            self.assertNotIn("thinkingOptionId", template)
+            cli = {"antigravity": [{"id": template["model"], "thinkingOptions": "none"}]}
+            self.assertEqual(profile_readiness(template, self.capabilities, cli)["status"], "enabled")
+            bad = dict(template, thinkingOptionId="high")
+            reasons = profile_readiness(bad, self.capabilities, cli)["reasons"]
+            self.assertIn("thinking_unverified", reasons)
+            self.assertIn("cli_catalog_unverified", reasons)
+
+    def test_v140_contracts_and_codex_security(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        from verify_setup import profile_security_errors
+        workers = [p for p in self.templates if not p["id"].startswith(("kit_orchestrator", "kit_agy_"))]
+        self.assertEqual(len(workers), 8)
+        for p in workers:
+            self.assertIn("mcp_paseo_*", p["systemPrompt"])
+            self.assertIn("严禁调用 paseo CLI", p["systemPrompt"])
+            if p["provider"] == "codex":
+                for field, value, reason in (("thinkingOptionId", "ultra", "ultra_delegation_forbidden"), ("modeId", "full-access", "full_access_mode")):
+                    bad = dict(p, **{field: value})
+                    self.assertIn("PROFILE_SECURITY_DRIFT:" + p["id"] + ":" + reason, profile_security_errors(bad, p))
+        for text in [(ROOT / "skills/paseo-orchestrate/SKILL.md").read_text(), *(p["systemPrompt"] for p in self.templates if p["id"].startswith("kit_orchestrator"))]:
+            for phrase in ("回到 idle", "回 idle"):
+                self.assertNotIn(phrase, text)
+
     def test_v130_static_contracts(self):
         skill = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
         text = (ROOT / "config/agent-profiles.template.json").read_text()
@@ -916,10 +990,10 @@ export function createHostClient(listen, options) {
             self.assertNotIn("内置轻量 research 子代理", content)
             self.assertIn("Fire-and-End-Turn", content)
         for profile in self.templates:
-            if profile["name"] in ("Orchestrator", "Orchestrator-Carbon", "Frontend-Gemini", "Fast-Worker"):
+            if profile["id"] in ("kit_orchestrator_neon", "kit_orchestrator_carbon", "kit_frontend_gemini", "kit_fast_worker_hydrogen"):
                 self.assertIn("invoke_subagent", profile["systemPrompt"])
-        for content in (skill, *(p["systemPrompt"] for p in self.templates if p["name"].startswith("Orchestrator")),
-                        (ROOT / "docs/DESIGN_v2.7.md").read_text()):
+        for content in (skill, *(p["systemPrompt"] for p in self.templates if p["id"].startswith("kit_orchestrator")),
+                        (ROOT / "docs/DESIGN_v2.8.md").read_text()):
             self.assertIn("同一回合", content)
             self.assertIn("禁止轮询", content)
 
@@ -1007,11 +1081,11 @@ export function createHostClient(listen, options) {
         write_json(self.config_path, config)
         before = state_path.read_bytes()
         plan = self.run_script("upgrade.py", "--plan")
-        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.2.0", "1.3.0"))
+        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.2.0", "1.4.0"))
         self.assertIn("kit_orchestrator_neon", plan["profiles"]["update"])
         result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(result["status"], "upgraded")
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.3.0")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.0")
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(json.loads(state_path.read_text()), json.loads(before))
         self.assertEqual(self.config(), config)
@@ -1020,9 +1094,9 @@ export function createHostClient(listen, options) {
         self.install()
         config = self.config()
         fast = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == "kit_fast_worker_hydrogen")
-        self.assertEqual(fast["modeId"], "default")
-        self.assertEqual(config["agents"]["providers"]["antigravity-worker"]["env"]["API_KEY"], SECRET)
-        config["agents"]["providers"]["grok-worker"]["env"] = {"API_KEY": SECRET}
+        self.assertEqual(fast["modeId"], "accept-edits")
+        self.assertEqual(config["agents"]["providers"]["antigravity"]["env"]["API_KEY"], SECRET)
+        config["agents"]["providers"]["grok"]["env"] = {"API_KEY": SECRET}
         write_json(self.config_path, config)
         before = tree_snapshot(self.root)
         for action in ("--plan", "--check"):
@@ -1035,11 +1109,11 @@ export function createHostClient(listen, options) {
         self.assertEqual(before, tree_snapshot(self.root))
         # Declared fields must still report real drift.
         fast["model"] = "changed-model"
-        config["agents"]["providers"]["antigravity-worker"]["paseoTools"]["enabled"] = True
+
         write_json(self.config_path, config)
         result = self.run_script("upgrade.py", "--plan")
         self.assertEqual(result["profiles"]["update"], ["kit_fast_worker_hydrogen"])
-        self.assertEqual(result["providers"]["update"], ["antigravity-worker"])
+        self.assertEqual(result["providers"]["update"], [])
 
     def test_repair_v1_relocation_without_state_uses_latest_active_journal(self):
         receipt = self.install()
@@ -1074,7 +1148,7 @@ export function createHostClient(listen, options) {
         self.assertEqual(result["status"], "upgraded")
         state_path = self.paseo_home / "kit-state.json"
         state = json.loads(state_path.read_text())
-        self.assertEqual(state["kitVersion"], "1.3.0")
+        self.assertEqual(state["kitVersion"], "1.4.0")
         self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
         self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
@@ -1086,7 +1160,7 @@ export function createHostClient(listen, options) {
         # Build an isolated v1.1.2 installation with its eight-profile template.
         repo = self.root / "v112-kit"
         shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        old_templates = [p for p in self.templates if p["id"] != "kit_frontend_gemini"]
+        old_templates = [p for p in self.templates if p["id"] != "kit_frontend_gemini" and not p["id"].startswith("kit_agy_") and p["id"] != "kit_worker_neon"]
         self.assertEqual(len(old_templates), 8)
         write_json(repo / "config/agent-profiles.template.json", old_templates)
         lock = json.loads((repo / "kit.lock.json").read_text())
@@ -1104,13 +1178,13 @@ export function createHostClient(listen, options) {
         self.assertEqual(json.loads(old_state)["kitVersion"], "1.1.2")
         self.assertEqual(sum(p["id"].startswith("kit_") for p in old_config["daemon"]["agentProfiles"]), 8)
         plan = self.run_script("upgrade.py", "--plan")
-        self.assertEqual(plan["profiles"]["add"], ["kit_frontend_gemini"])
+        self.assertEqual(set(plan["profiles"]["add"]), {"kit_frontend_gemini", "kit_worker_neon", "kit_agy_orchestrator_neon", "kit_agy_orchestrator_carbon", "kit_agy_orchestrator_argon"})
         upgraded = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(upgraded["status"], "upgraded")
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")}
-        self.assertEqual(len(profiles), 9)
+        self.assertEqual(len(profiles), 13)
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.3.0")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.0")
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(self.config(), old_config)
@@ -1131,7 +1205,7 @@ export function createHostClient(listen, options) {
             before = tree_snapshot(self.root)
             repo_before = tree_snapshot(ROOT)
             result = self.run_script("upgrade.py", *flags)
-            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.3.0")
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.4.0")
             self.assertEqual(before, tree_snapshot(self.root))
             self.assertEqual(repo_before, tree_snapshot(ROOT))
 
