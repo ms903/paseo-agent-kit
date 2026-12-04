@@ -42,6 +42,13 @@ const selectModels = models => (models ?? []).map(model => ({
   defaultThinkingOptionId: model.defaultThinkingOptionId,
 }));
 
+const selectCliModels = models => (models ?? []).map(model => ({
+  id: model.id, model: model.label,
+  thinkingOptionIds: (model.thinkingOptions ?? []).map(option => option.id),
+  defaultThinkingOptionId: model.defaultThinkingOptionId ?? null,
+  thinkingOptions: (model.thinkingOptions ?? []).map(option => option.id).join(', ') || 'none',
+}));
+
 async function main() {
   let version = null;
   let client;
@@ -110,6 +117,7 @@ async function main() {
     const entries = requested ? requested.map(provider => snapshot.entries.find(entry => entry.provider === provider)
       ?? { provider, enabled: false, status: 'unavailable' }) : snapshot.entries;
     const providers = [];
+    const cliModels = {};
     for (const entry of entries) {
       const item = { provider: entry.provider, enabled: entry.enabled, status: entry.status,
         modes: selectModes(entry.modes), models: [] };
@@ -120,6 +128,10 @@ async function main() {
         item.modes = selectModes(modes.modes);
         if (models.error || modes.error) item.error = 'PROVIDER_QUERY_FAILED';
       } catch { item.error = 'PROVIDER_QUERY_FAILED'; }
+      try {
+        const unscoped = await bounded(client.listProviderModels(entry.provider));
+        cliModels[entry.provider] = unscoped.error ? [] : selectCliModels(unscoped.models);
+      } catch { cliModels[entry.provider] = []; }
       providers.push(item);
     }
     const finalSnapshot = await bounded(client.getProvidersSnapshot({ cwd }));
@@ -129,7 +141,7 @@ async function main() {
       item.status = entry?.status ?? 'unavailable';
     }
     return { daemonReachable: true, paseoVersion: version,
-      daemonVersion: client.getLastServerInfoMessage()?.version ?? null, cwd, providers };
+      daemonVersion: client.getLastServerInfoMessage()?.version ?? null, cwd, providers, cliModels };
   } catch {
     return validating ? { ok: false, paseoVersion: version, errors: [{ code: 'SCHEMA_UNAVAILABLE' }] }
       : { daemonReachable: false, paseoVersion: version, providers: [], error: 'DAEMON_OR_PROBE_UNAVAILABLE' };

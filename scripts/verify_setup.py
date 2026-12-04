@@ -11,7 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 from rollback import default_paseo_home, default_home_dir, agent_tools_enabled
 from rollback import DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_check
-from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs, PROVIDER_CLIS, probe_cli_models
+from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs, PROVIDER_CLIS
 
 PROTECTED_SKILLS = ("frontend-design", "deep-learning-training", "cityu-hpc", "eehpc", "codex-ppt")
 
@@ -117,9 +117,9 @@ def verify(args, cli_models=None):
                 and catalog.get(prov, {}).get("status") in ("ready", "available")
                 and not catalog.get(prov, {}).get("error"))
 
-    if cli_models is None and capabilities.get("daemonReachable") and available["paseo"]:
-        cli_models = probe_cli_models((prov for prov in catalog if provider_ready(prov)),
-                                      home, args.paseo_bin, available)
+    effective_cli_models = cli_models
+    if cli_models is None:
+        effective_cli_models = capabilities.get("cliModels") if isinstance(capabilities.get("cliModels"), dict) else None
 
     workers = []
     configured = config.get("agents", {}).get("providers", {})
@@ -145,7 +145,7 @@ def verify(args, cli_models=None):
             errors.append("WORKER_PENDING:" + worker)
     profiles = daemon.get("agentProfiles", [])
     expected = {p["id"]: p for p in read_json(ROOT / "config/agent-profiles.template.json")}
-    kit_profiles = [profile_summary(p, capabilities, template=expected.get(p["id"]), available_clis=available, cli_models=cli_models)
+    kit_profiles = [profile_summary(p, capabilities, template=expected.get(p["id"]), available_clis=available, cli_models=effective_cli_models)
                     for p in profiles if p["id"].startswith("kit_")]
     if not expected.keys() <= {p["id"] for p in kit_profiles}:
         errors.append("KIT_PROFILES_MISSING")

@@ -96,7 +96,16 @@ if (args.includes('--validate-config')) {
     const reloads = readFileSync(process.env.PASEO_HOME + '/reload-calls', 'utf8').trim().split(String.fromCharCode(10));
     if (reloads.length === 1) catalog = process.env.KIT_TEST_INITIAL_CATALOG;
   }
-  console.log(readFileSync(catalog, 'utf8'));
+  const data = JSON.parse(readFileSync(catalog, 'utf8'));
+  if (data.daemonReachable) {
+    data.cliModels ??= Object.fromEntries(data.providers.map(provider => [provider.provider,
+      provider.models.map(model => ({id: model.id,
+        thinkingOptionIds: (model.thinkingOptions ?? []).map(option => option.id)}))]));
+    if (process.env.KIT_CLI_MODEL_MISMATCH) {
+      data.cliModels = Object.fromEntries(data.providers.map(provider => [provider.provider, []]));
+    }
+  }
+  console.log(JSON.stringify(data));
 }
 """, encoding="utf-8")
         self.paseo_bin = self.bin / "paseo"
@@ -105,6 +114,9 @@ import json, os, pathlib, sys
 args = sys.argv[1:]
 home = pathlib.Path(args[args.index('--home') + 1])
 assert home == pathlib.Path(os.environ.get('PASEO_HOME', str(pathlib.Path(os.environ['KIT_TEST_CATALOG']).parent / 'daemon')))
+if not (home / 'cli-client-id').exists():
+    fd = os.open(home / 'cli-client-id', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as stream: stream.write('fixture-client-id')
 if args[0] == 'reload':
     with open(home / 'reload-calls', 'a') as stream: stream.write('reload\\n')
     print(json.dumps({'ok': True}))
@@ -834,6 +846,7 @@ export async function connectToDaemon(options) {
   if(options.target.home !== process.env.PASEO_HOME) throw Error('HOME_MISSING');
   let snapshotCalls = 0;
   let modesLoaded = false;
+  const modelCalls = [];
   return {
     async getProvidersSnapshot(options) {
       check(options); snapshotCalls++;
@@ -841,10 +854,15 @@ export async function connectToDaemon(options) {
       return {entries:[{provider:'good',enabled:ready,status:ready?'ready':'loading'},
                        {provider:'bad',enabled:false,status:ready?'unavailable':'loading'}]};
     },
-    async listProviderModels(provider, options) {check(options); if(provider==='bad') throw Error(process.env.KIT_CANARY); return {models:[{id:'model',thinkingOptions:[{id:'high'}]}]};},
+    async listProviderModels(provider, options) {
+      if (options !== undefined) check(options);
+      modelCalls.push([provider, options === undefined ? 'unscoped' : 'scoped']);
+      if(provider==='bad') throw Error(process.env.KIT_CANARY);
+      return {models:[{id:'model',label:'Model',thinkingOptions:[{id:'high'}]}, {id:'plain',label:'Plain'}]};
+    },
     async listProviderModes(provider, options) {check(options); modesLoaded=true; return {modes:[{id:'default'}]};},
     getLastServerInfoMessage() {return {version:'0.18.1'};},
-    async close() {writeFileSync(process.env.KIT_CLOSED, JSON.stringify({snapshotCalls,modesLoaded}));}
+    async close() {writeFileSync(process.env.KIT_CLOSED, JSON.stringify({snapshotCalls,modesLoaded,modelCalls}));}
   };
 }
 """)
@@ -865,7 +883,7 @@ export function readLocalCredentialForTarget() {return process.env.KIT_NO_TOKEN 
 import {connectToDaemon} from '../../../mock.js';
 export function parseHostTarget() {return process.env.KIT_TARGET_PASSWORD ? {password:'target-password'} : {};}
 export function createHostClient(listen, options) {
- if(options.reconnect.enabled || options.clientType!=='cli') throw Error('OPTIONS');
+ if(!options.clientId.startsWith('kit_') || options.reconnect.enabled || options.clientType!=='cli') throw Error('OPTIONS');
  if(process.env.KIT_TARGET_PASSWORD) {
   if(options.password!=='target-password' || options.localCredential) throw Error('TARGET_AUTH');
  } else if(!process.env.KIT_NO_TOKEN) {
@@ -910,7 +928,15 @@ export function createHostClient(listen, options) {
         self.assertEqual(receipt["providers"][1]["error"], "PROVIDER_QUERY_FAILED")
         self.assertEqual(receipt["providers"][1]["status"], "unavailable")
         self.assertFalse(receipt["providers"][1]["enabled"])
-        self.assertEqual(json.loads(closed.read_text()), {"snapshotCalls": 2, "modesLoaded": True})
+        self.assertEqual(json.loads(closed.read_text()), {"snapshotCalls": 2, "modesLoaded": True,
+                         "modelCalls": [["good", "scoped"], ["good", "unscoped"],
+                                        ["bad", "scoped"], ["bad", "unscoped"]]})
+        self.assertEqual(receipt["cliModels"]["good"], [
+            {"id": "model", "model": "Model", "thinkingOptionIds": ["high"],
+             "defaultThinkingOptionId": None, "thinkingOptions": "high"},
+            {"id": "plain", "model": "Plain", "thinkingOptionIds": [],
+             "defaultThinkingOptionId": None, "thinkingOptions": "none"}])
+        self.assertEqual(receipt["cliModels"]["bad"], [])
         self.assertNotIn(SECRET, result.stdout + result.stderr)
 
 
@@ -1374,6 +1400,14 @@ export function createHostClient(listen, options) {
 
     def test_standalone_verify_cli_catalog_and_offline_checks_are_readonly(self):
         self.install()
+        (self.paseo_home / "cli-client-id").unlink()
+        for action in ("verify", "--check", "--plan", "--dry-run"):
+            before = tree_snapshot(self.root)
+            receipt = (self.run_script("verify_setup.py") if action == "verify" else
+                       self.run_script("upgrade.py", action)["verification"])
+            self.assertTrue(receipt["ok"])
+            self.assertEqual(tree_snapshot(self.root), before)
+            self.assertFalse((self.paseo_home / "cli-client-id").exists())
         self.env["KIT_CLI_MODEL_MISMATCH"] = "1"
         for action in ("verify", "--check", "--plan", "--dry-run"):
             before = tree_snapshot(self.root)
@@ -1393,6 +1427,30 @@ export function createHostClient(listen, options) {
             self.assertIn("DAEMON_UNREACHABLE", receipt["errors"])
             self.assertTrue(all("cli_catalog_unverified" not in p["reasons"] for p in receipt["kitProfiles"]))
             self.assertEqual(tree_snapshot(self.root), before)
+
+    def test_missing_client_id_corrupt_unscoped_catalog_is_rejected_without_writes(self):
+        self.install()
+        client_id = self.paseo_home / "cli-client-id"
+        self.assertEqual(stat.S_IMODE(client_id.stat().st_mode), 0o600)
+        client_id.unlink()
+        catalog = copy.deepcopy(self.capabilities)
+        catalog["cliModels"] = {p["provider"]: [
+            {"id": m["id"], "thinkingOptionIds": [t["id"] for t in m["thinkingOptions"]]}
+            for m in p["models"]] for p in catalog["providers"]}
+        catalog["cliModels"]["codex"] = []
+        write_json(self.catalog_path, catalog)
+        before = tree_snapshot(self.root)
+        for action in ("verify", "--check", "--plan", "--dry-run"):
+            with self.subTest(action=action):
+                receipt = (self.run_script("verify_setup.py", expected=1) if action == "verify" else
+                           self.run_script("upgrade.py", action)["verification"])
+                self.assertFalse(receipt["ok"])
+                self.assertIn("PROFILES_PENDING_ENABLE", receipt["errors"])
+                for profile in receipt["kitProfiles"]:
+                    self.assertEqual("cli_catalog_unverified" in profile["reasons"],
+                                     profile["provider"] == "codex")
+                self.assertEqual(tree_snapshot(self.root), before)
+                self.assertFalse(client_id.exists())
 
     def test_missing_runtime_rejected_before_any_install_or_upgrade_writes(self):
         for cli in ("paseo", "node"):

@@ -1,10 +1,12 @@
 # paseo-agent-kit v1.4.0 · Design v2.8
 
-基于 plan_rev: rev-2，适配 Paseo 0.19.1。
+基于 plan_rev: rev-3，适配 Paseo 0.19.1。
 
 ## 零新增 Provider 的可逆升级
 
 13 个 kit_* Profile 使用原生 antigravity / codex / grok。安装与升级事务自动移除 codex-worker / antigravity-worker / grok-worker，保留宿主无关配置；rollback 从私密日志恢复旧 Provider 与 Profile。verify_setup 拦截残留废弃 Provider 及角色安全漂移。外部 10 个技能 pinnedCommit 不变。
+
+只读探测通过 `probe_capabilities.mjs` 的内存随机 `clientId` 同步采集无作用域 `cliModels`，避免只读入口触发 CLI `cli-client-id` 首次写盘。
 
 原生 catalog 与 CLI 双重校验覆盖全部实际 Provider；thinkingOptions 为空或字符串 none 时，仅省略 thinkingOptionId 才就绪。模板要求的 mode 缺失则 pending_enable，不猜替代权限档。Codex 禁 full-access/ultra 与原生多代理，Planner/Validator 保持指定沙箱；AGY 子角色禁 full-access，Grok auto_accept=false。
 
