@@ -983,6 +983,22 @@ export function createHostClient(listen, options) {
             for phrase in ("回到 idle", "回 idle"):
                 self.assertNotIn(phrase, text)
 
+    def test_v140_installed_skill_and_profile_text_has_no_retired_contracts(self):
+        retired = (
+            "antigravity-worker", "codex-worker", "grok-worker",
+            "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-hydrogen-high",
+            "Worker 默认保持 `paseoTools.enabled: false`",
+        )
+        texts = [(str(path.relative_to(ROOT)), path.read_text())
+                 for path in sorted((ROOT / "skills").glob("*/SKILL.md"))]
+        for profile in self.templates:
+            for field in ("notes", "systemPrompt"):
+                texts.append((profile["id"] + ":" + field, profile.get(field, "")))
+        for source, text in texts:
+            for phrase in retired:
+                with self.subTest(source=source, retired=phrase):
+                    self.assertNotIn(phrase, text)
+
     def test_v130_static_contracts(self):
         skill = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
         text = (ROOT / "config/agent-profiles.template.json").read_text()
