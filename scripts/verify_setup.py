@@ -11,7 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 from rollback import default_paseo_home, default_home_dir, agent_tools_enabled
 from rollback import DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_check
-from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs, PROVIDER_CLIS
+from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs, PROVIDER_CLIS, probe_cli_models
 
 PROTECTED_SKILLS = ("frontend-design", "deep-learning-training", "cityu-hpc", "eehpc", "codex-ppt")
 
@@ -116,6 +116,10 @@ def verify(args, cli_models=None):
                 and catalog.get(prov, {}).get("enabled") is True
                 and catalog.get(prov, {}).get("status") in ("ready", "available")
                 and not catalog.get(prov, {}).get("error"))
+
+    if cli_models is None and capabilities.get("daemonReachable") and available["paseo"]:
+        cli_models = probe_cli_models((prov for prov in catalog if provider_ready(prov)),
+                                      home, args.paseo_bin, available)
 
     workers = []
     configured = config.get("agents", {}).get("providers", {})

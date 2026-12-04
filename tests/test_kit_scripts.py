@@ -104,12 +104,13 @@ if (args.includes('--validate-config')) {
 import json, os, pathlib, sys
 args = sys.argv[1:]
 home = pathlib.Path(args[args.index('--home') + 1])
-assert home == pathlib.Path(os.environ['PASEO_HOME'])
+assert home == pathlib.Path(os.environ.get('PASEO_HOME', str(pathlib.Path(os.environ['KIT_TEST_CATALOG']).parent / 'daemon')))
 if args[0] == 'reload':
     with open(home / 'reload-calls', 'a') as stream: stream.write('reload\\n')
     print(json.dumps({'ok': True}))
 elif args[:2] == ['provider', 'models']:
     catalog = json.loads(pathlib.Path(os.environ['KIT_TEST_CATALOG']).read_text())
+    assert catalog['daemonReachable'], 'offline catalog must not be queried'
     provider = next(p for p in catalog['providers'] if p['provider'] == args[2])
     models = [{'id': m['id'], 'thinkingOptionIds': [t['id'] for t in m['thinkingOptions']]}
               for m in provider['models']]
@@ -1066,7 +1067,7 @@ export function createHostClient(listen, options) {
         isolated = profiles / "p1/kit-home"
         env = dict(self.env, HOME=str(isolated))
         env.pop("PASEO_HOME")
-        # Mock reload CLI needs PASEO_HOME only for writes, so use read-only entrypoints here.
+        # Read-only entrypoints must resolve the daemon home even without PASEO_HOME.
         for script, flags in (("install.py", ["--dry-run"]), ("verify_setup.py", []), ("upgrade.py", ["--plan"])):
             for explicit in (False, True):
                 cmd = [sys.executable, "-B", str(SCRIPTS / script), *flags, "--cwd", str(self.root),
@@ -1370,6 +1371,117 @@ export function createHostClient(listen, options) {
         self.assertIn("PROFILES_PENDING_ENABLE", result["verification"]["errors"])
         self.assertTrue(all("cli_catalog_unverified" in p["reasons"] for p in result["verification"]["kitProfiles"]))
         self.assert_original_owned()
+
+    def test_standalone_verify_cli_catalog_and_offline_checks_are_readonly(self):
+        self.install()
+        self.env["KIT_CLI_MODEL_MISMATCH"] = "1"
+        for action in ("verify", "--check", "--plan", "--dry-run"):
+            before = tree_snapshot(self.root)
+            receipt = (self.run_script("verify_setup.py", expected=1) if action == "verify" else
+                       self.run_script("upgrade.py", action)["verification"])
+            self.assertFalse(receipt["ok"])
+            self.assertIn("PROFILES_PENDING_ENABLE", receipt["errors"])
+            self.assertTrue(all("cli_catalog_unverified" in p["reasons"] for p in receipt["kitProfiles"]))
+            self.assertEqual(tree_snapshot(self.root), before)
+        catalog = copy.deepcopy(self.capabilities)
+        catalog["daemonReachable"] = False
+        write_json(self.catalog_path, catalog)
+        for action in ("verify", "--check", "--plan", "--dry-run"):
+            before = tree_snapshot(self.root)
+            receipt = (self.run_script("verify_setup.py", expected=1) if action == "verify" else
+                       self.run_script("upgrade.py", action)["verification"])
+            self.assertIn("DAEMON_UNREACHABLE", receipt["errors"])
+            self.assertTrue(all("cli_catalog_unverified" not in p["reasons"] for p in receipt["kitProfiles"]))
+            self.assertEqual(tree_snapshot(self.root), before)
+
+    def test_missing_runtime_rejected_before_any_install_or_upgrade_writes(self):
+        for cli in ("paseo", "node"):
+            with self.subTest(cli=cli):
+                (self.bin / cli).rename(self.bin / (cli + ".disabled"))
+                for script, flags in (("install.py", []), ("upgrade.py", ["--apply", "--to", "HEAD", "--skip-tests"]),
+                                      ("upgrade.py", ["--repair"])):
+                    before = tree_snapshot(self.root)
+                    repo_before = tree_snapshot(ROOT)
+                    receipt = self.run_script(script, *flags, expected=1)
+                    self.assertEqual(receipt["error"], "CLI_MISSING")
+                    self.assertEqual(tree_snapshot(self.root), before)
+                    self.assertEqual(tree_snapshot(ROOT), repo_before)
+                    self.assertFalse((self.paseo_home / "kit-receipts").exists())
+                self.install("--dry-run")
+                (self.bin / (cli + ".disabled")).rename(self.bin / cli)
+
+    def test_remote_divergence_new_branch_and_local_ahead(self):
+        remote = self.root / "remote-boundaries"
+        shutil.copytree(ROOT, remote, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        def git(repo, *args):
+            result = subprocess.run([shutil.which("git"), "-C", str(repo), *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        def commit(repo, name):
+            (repo / (name + ".txt")).write_text(name)
+            git(repo, "add", ".")
+            git(repo, "-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid", "commit", "-m", name)
+        git(remote, "init", "-b", "main")
+        commit(remote, "base")
+        clones = []
+        cases = (("diverged", []), ("diverged", ["--to", "main"]),
+                 ("release", ["--to", "release"]), ("release-fail", ["--to", "release"]),
+                 ("release-detached-fail", ["--to", "release"]),
+                 ("ahead", []), ("ahead", ["--to", "main"]))
+        for i in range(len(cases)):
+            clone = self.root / ("boundary-clone" + str(i))
+            git(self.root, "clone", str(remote), str(clone))
+            clones.append(clone)
+        commit(remote, "remote-change")
+        git(remote, "branch", "release")
+        self.config_path.write_text(json.dumps(self.original, ensure_ascii=False, indent=2) + "\n")
+        for clone, (scenario, flags) in zip(clones, cases):
+            with self.subTest(scenario=scenario, flags=flags):
+                if scenario == "diverged":
+                    commit(clone, "local-change")
+                if scenario == "ahead":
+                    git(clone, "fetch", "origin")
+                    git(clone, "merge", "--ff-only", "origin/main")
+                    commit(clone, "local-ahead")
+                if "detached" in scenario:
+                    git(clone, "checkout", "--detach")
+                previous = git(clone, "rev-parse", "HEAD")
+                original_branch = git(clone, "branch", "--show-current")
+                before = self.config_path.read_bytes()
+                before_home = tree_snapshot(self.home)
+                before_daemon = tree_snapshot(self.paseo_home)
+                if "fail" in scenario:
+                    self.env["KIT_CLI_MODEL_MISMATCH"] = "1"
+                command = [sys.executable, "-B", str(clone / "scripts/upgrade.py"), "--apply", "--skip-tests", *flags,
+                           "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
+                           "--cwd", str(self.root), "--paseo-bin", str(self.paseo_bin),
+                           "--probe-script", str(self.probe_path), "--json"]
+                result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=60)
+                self.env.pop("KIT_CLI_MODEL_MISMATCH", None)
+                failure = scenario == "diverged" or "fail" in scenario
+                self.assertEqual(result.returncode, 1 if failure else 0, result.stdout + result.stderr)
+                receipt = json.loads(result.stdout)
+                if scenario == "diverged":
+                    self.assertEqual(receipt["error"], "NON_FAST_FORWARD")
+                    self.assertEqual(tree_snapshot(self.paseo_home), before_daemon)
+                if failure:
+                    if "fail" in scenario:
+                        self.assertEqual(receipt["error"], "POST_VERIFY_FAILED")
+                    self.assertEqual(git(clone, "branch", "--show-current"), original_branch)
+                    self.assertEqual(git(clone, "rev-parse", "HEAD"), previous)
+                    self.assertNotIn("release", git(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines())
+                    self.assertEqual(self.config_path.read_bytes(), before)
+                    self.assertEqual(tree_snapshot(self.home), before_home)
+                else:
+                    if scenario == "release":
+                        self.assertEqual(git(clone, "branch", "--show-current"), "release")
+                        self.assertEqual(git(clone, "rev-parse", "--abbrev-ref", "@{upstream}"), "origin/release")
+                        self.assertEqual(git(clone, "rev-parse", "HEAD"), git(remote, "rev-parse", "release"))
+                    else:
+                        self.assertEqual(git(clone, "rev-parse", "HEAD"), previous)
+                    self.run_script("upgrade.py", "--rollback")
+                    self.assertEqual(self.config_path.read_bytes(), before)
+                self.assertEqual(git(clone, "status", "--porcelain"), "")
 
     def test_remote_fast_forward_and_exact_failure_restore(self):
         remote = self.root / "remote"

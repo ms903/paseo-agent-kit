@@ -141,6 +141,26 @@ def provider_ready(provider, capabilities, available_clis):
             and not measured.get("error"))
 
 
+def require_runtime(paseo_bin):
+    if shutil.which(paseo_bin) is None or shutil.which("node") is None:
+        raise KitError("CLI_MISSING")
+
+
+def probe_cli_models(providers, home, paseo_bin, available_clis):
+    catalogs = {}
+    for provider in dict.fromkeys(providers):
+        catalogs[provider] = []
+        if not available_clis.get(PROVIDER_CLIS.get(provider), True):
+            continue
+        try:
+            catalogs[provider] = command_json(
+                [paseo_bin, "provider", "models", provider, "--thinking", "--json", "--home", home],
+                "MODEL_CATALOG")
+        except KitError:
+            pass
+    return catalogs
+
+
 def profile_readiness(profile, capabilities, cli_models=None, template=None, available_clis=None):
     catalog = provider_catalog(capabilities)
     provider = catalog.get(profile["provider"], {})
@@ -322,6 +342,7 @@ def install(args):
                        disableAutoArchive=args.disable_auto_archive)
         return receipt
 
+    require_runtime(args.paseo_bin)
     deprecated_providers = set(lock.get("deprecatedProviders", []))
     old_providers = config.get("agents", {}).get("providers", {})
     for worker, parent in (("antigravity-worker", "antigravity"), ("grok-worker", "grok")):
@@ -386,17 +407,7 @@ def install(args):
         stage("probing")
         capabilities = probe(home, args.cwd, args.probe_script)
         receipt["agentToolsEnabled"] = agent_tools_enabled(config.get("daemon", {}), capabilities.get("paseoVersion"))
-        cli_models = {}
-        for provider in dict.fromkeys(p["provider"] for p in templates):
-            if not available_clis.get(PROVIDER_CLIS.get(provider), True):
-                cli_models[provider] = []
-                continue
-            try:
-                result = command_json([args.paseo_bin, "provider", "models", provider, "--thinking",
-                                       "--json", "--home", home], "MODEL_CATALOG")
-                cli_models[provider] = result
-            except KitError:
-                cli_models[provider] = []
+        cli_models = probe_cli_models((p["provider"] for p in templates), home, args.paseo_bin, available_clis)
         profiles, summaries = measured_profiles(templates, capabilities, cli_models, available_clis)
         receipt["profiles"] = summaries
         receipt["paseoVersion"] = capabilities.get("paseoVersion")

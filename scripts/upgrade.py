@@ -198,22 +198,28 @@ def run(args):
             if path.exists() and read_json(path).get("status") != "rolled_back":
                 return rollback_from_journal(path, paseo_bin=args.paseo_bin, probe_script=args.probe_script)
         raise KitError("NO_ROLLBACK_HISTORY")
+    if args.apply or args.repair:
+        installer.require_runtime(args.paseo_bin)
     previous = git("rev-parse", "HEAD")
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
     previous_ref = branch if branch != "HEAD" else previous
     switched = False
     moved_branch = None
+    created_branch = None
 
     def restore_checkout():
-        nonlocal switched, moved_branch
+        nonlocal switched, moved_branch, created_branch
         if moved_branch:
             # Detach before restoring: the moved branch may also be the original branch.
             git("checkout", "--detach", previous)
             git("branch", "-f", moved_branch[0], moved_branch[1])
         if switched or moved_branch:
             git("checkout", previous_ref)
+        if created_branch:
+            git("branch", "-D", created_branch)
         switched = False
         moved_branch = None
+        created_branch = None
 
     def require_clean():
         if git("status", "--porcelain"):
@@ -227,19 +233,28 @@ def run(args):
             if not args.no_fetch and origin and (args.fetch or not resolved or local_branch):
                 require_clean()
                 git("fetch", "--tags", "origin")
-            target = git("rev-parse", "--verify", args.to + "^{commit}")
             remote = "refs/remotes/origin/" + args.to
-            if (local_branch and ref_exists(remote) and target != git("rev-parse", remote)
-                    and is_ancestor(target, remote)):
+            if (not git_succeeds("rev-parse", "--verify", args.to + "^{commit}")
+                    and ref_exists(remote)):
                 require_clean()
-                git("checkout", args.to)
+                git("checkout", "-b", args.to, remote)
+                created_branch = args.to
                 switched = True
-                moved_branch = (args.to, target)
-                git("merge", "--ff-only", remote)
-            elif target != previous:
-                require_clean()
-                git("checkout", args.to)
-                switched = True
+            else:
+                target = git("rev-parse", "--verify", args.to + "^{commit}")
+                if local_branch and ref_exists(remote) and target != git("rev-parse", remote):
+                    if is_ancestor(target, remote):
+                        require_clean()
+                        git("checkout", args.to)
+                        switched = True
+                        moved_branch = (args.to, target)
+                        git("merge", "--ff-only", remote)
+                    elif not is_ancestor(remote, target):
+                        raise KitError("NON_FAST_FORWARD")
+                if not switched and target != previous:
+                    require_clean()
+                    git("checkout", args.to)
+                    switched = True
         elif args.apply and not args.no_fetch and branch != "HEAD" and origin:
             if args.fetch:
                 git("fetch", "--tags", "origin")
@@ -247,11 +262,13 @@ def run(args):
             else:
                 fetched = git_succeeds("fetch", "--tags", "origin")
             remote = "refs/remotes/origin/" + branch
-            if (fetched and ref_exists(remote) and previous != git("rev-parse", remote)
-                    and is_ancestor(previous, remote)):
-                require_clean()
-                moved_branch = (branch, previous)
-                git("merge", "--ff-only", remote)
+            if fetched and ref_exists(remote) and previous != git("rev-parse", remote):
+                if is_ancestor(previous, remote):
+                    require_clean()
+                    moved_branch = (branch, previous)
+                    git("merge", "--ff-only", remote)
+                elif not is_ancestor(remote, previous):
+                    raise KitError("NON_FAST_FORWARD")
         if args.apply and not args.skip_tests:
             # Capture output: fixtures can contain sensitive config and must not reach stdout.
             tests = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s",
