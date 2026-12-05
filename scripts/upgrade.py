@@ -87,10 +87,16 @@ def target_json(ref, path):
 def inspect(args, state):
     head = git("rev-parse", "HEAD")
     if args.fetch:
-        git("fetch")
+        raise KitError("READONLY_FETCH_REFUSED")
     target = args.to
     lock = target_json(target, "kit.lock.json")
     profiles = target_json(target, "config/agent-profiles.template.json")
+    agy_template = (target_json(target, "config/agy-permissions.template.json")
+                    if not target or git_succeeds("cat-file", "-e", target + ":config/agy-permissions.template.json")
+                    else None)
+    agy_plan = installer.agy_settings_plan(
+        Path(args.paseo_home).expanduser().resolve(), Path(args.home_dir).expanduser().resolve(),
+        state.get("managed", {}), agy_template) if agy_template is not None else []
     workers = target_json(target, "config/worker-providers.template.json")
     config_path = Path(args.paseo_home) / "config.json"
     config = read_json(config_path) if config_path.exists() else {}
@@ -135,6 +141,7 @@ def inspect(args, state):
                        "remove": sorted(old_skills - skills | set(lock.get("deprecatedSkills", [])))},
             "externalCache": [{"skill": s["name"], "hit": installer.cache_valid(
                 installer.cache_path(Path(args.paseo_home), s), [s])} for s in external],
+            "agySettings": installer.agy_plan_summary(agy_plan),
             "brokenLinks": sorted(broken), "verification": verification}
 
 
@@ -166,7 +173,8 @@ def cleanup(home, keep):
     for path in journals[:keep]:
         references(str(path))
     for path in (home / "kit-receipts").iterdir():
-        if path not in protected and path.name.endswith((".journal.json", ".receipt.json", ".config.bak.json")):
+        if path not in protected and (path.name.endswith((".journal.json", ".receipt.json", ".config.bak.json"))
+                or (".agy-" in path.name and path.name.endswith(".bak"))):
             path.unlink()
     # Current links and retained journals both keep a cache alive.
     state = read_json(home / "kit-state.json")

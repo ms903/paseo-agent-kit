@@ -1,6 +1,6 @@
 {
-  "kitVersion": "1.4.1",
-  "designRevision": "v2.8.1",
+  "kitVersion": "1.5.0",
+  "designRevision": "v2.9",
   "paseoTestedVersion": "0.19.1",
   "externalLockPolicy": "External skills MUST pin both pinnedCommit (40-char SHA) and skillSubdir before --install-external-skills is allowed.",
   "packs": {

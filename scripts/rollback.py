@@ -2,6 +2,7 @@
 """Private transaction primitives and precise rollback for paseo-agent-kit."""
 import argparse
 import copy
+import hashlib
 import json
 import os
 import pwd
@@ -83,6 +84,128 @@ def private_json(path, value):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+AGY_BUCKETS = ("allow", "ask", "deny")
+
+
+def refuse_agy_symlinks(path):
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise KitError("AGY_SETTINGS_SYMLINK_REFUSED")
+
+
+def agy_settings_targets(paseo_home, home_dir):
+    targets = [home_dir / ".gemini/antigravity-cli/settings.json"]
+    root = paseo_home / "plugin-data/antigravity-accounts/profiles"
+    refuse_agy_symlinks(root)
+    if root.is_dir():
+        for profile in sorted(root.iterdir()):
+            kit_home = profile / "kit-home"
+            if (profile.is_symlink() or not profile.is_dir()
+                    or kit_home.is_symlink() or not kit_home.is_dir()):
+                continue
+            targets.append(kit_home / ".gemini/antigravity-cli/settings.json")
+    return list(dict.fromkeys(targets))
+
+
+def reject_json_constant(value):
+    raise ValueError("NON_JSON_CONSTANT")
+
+
+def read_agy_settings(path):
+    refuse_agy_symlinks(path)
+    if not path.exists():
+        return {}, None
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw, parse_constant=reject_json_constant)
+        if not isinstance(data, dict):
+            raise ValueError()
+        if "permissions" in data:
+            permissions = data["permissions"]
+            if not isinstance(permissions, dict):
+                raise ValueError()
+            for key in AGY_BUCKETS:
+                if key in permissions and (not isinstance(permissions[key], list)
+                        or any(not isinstance(rule, str) for rule in permissions[key])):
+                    raise ValueError()
+        return data, raw
+    except (OSError, ValueError, UnicodeError) as error:
+        raise KitError("AGY_SETTINGS_INVALID_JSON") from error
+
+
+def render_agy_rules(template, paseo_home, home_dir, target):
+    values = {"HOME": home_dir, "PASEO_HOME": paseo_home,
+              "TARGET_GEMINI": target.parent.parent, "TARGET_GEMINI_CLI": target.parent}
+    rendered = {}
+    for key in AGY_BUCKETS:
+        rules = []
+        for rule in template["permissions"][key]:
+            for name, path in values.items():
+                rule = rule.replace("{{" + name + "}}", path.as_posix())
+            rules.append(rule)
+        rendered[key] = list(dict.fromkeys(rules))
+    return rendered
+
+
+def private_bytes(path, raw, mode=0o600):
+    fd, temporary = tempfile.mkstemp(prefix=".agy-", dir=path.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def rollback_agy_settings(items):
+    conflicts = []
+    for item in reversed(items):
+        if not item.get("started") or item.get("rolledBack"):
+            continue
+        path = Path(item["path"])
+        try:
+            current, raw = read_agy_settings(path)
+            if raw is None:
+                if item["existed"]:
+                    conflicts.append(str(path))
+                else:
+                    item["rolledBack"] = True
+                continue
+            if hashlib.sha256(raw).hexdigest() == item["afterHash"]:
+                if item["existed"]:
+                    private_bytes(path, Path(item["backup"]).read_bytes(), item["previousMode"])
+                    os.utime(path, ns=(item["previousAtimeNs"], item["previousMtimeNs"]))
+                else:
+                    path.unlink()
+            else:
+                permissions = current.get("permissions", {})
+                for key in AGY_BUCKETS:
+                    rules = permissions.get(key, [])
+                    rules = [rule for rule in rules if rule not in item["added"][key]]
+                    for removed in item["removed"][key]:
+                        if removed["value"] not in rules:
+                            rules.insert(min(removed["index"], len(rules)), removed["value"])
+                    if rules or key in item["previousBuckets"]:
+                        permissions[key] = rules
+                    else:
+                        permissions.pop(key, None)
+                if permissions:
+                    current["permissions"] = permissions
+                if not permissions and not item["previousPermissions"]:
+                    current.pop("permissions", None)
+                if not current and not item["existed"]:
+                    path.unlink()
+                else:
+                    private_json(path, current)
+            item["rolledBack"] = True
+        except (KitError, OSError, ValueError):
+            conflicts.append(str(path))
+    return conflicts
 
 
 def command_json(arguments, label, *, allow_failure=False):
@@ -232,6 +355,10 @@ def rollback_from_journal(journal_path, *, no_reload=False, paseo_bin=None, prob
             elif path.exists() or item["previous"]["kind"] == "symlink":
                 # An operator replaced our link with an entity. Preserve it and report failure.
                 conflicts.append(str(path))
+        settings_conflicts = rollback_agy_settings(journal.get("agySettings", []))
+        if settings_conflicts:
+            journal["settingsConflicts"] = settings_conflicts
+            raise KitError("ROLLBACK_SETTINGS_CONFLICT")
         for directory in reversed(journal["createdParents"]):
             path = Path(directory)
             if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):

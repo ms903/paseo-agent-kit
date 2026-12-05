@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,13 +21,16 @@ from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json,
                       read_json, reload_daemon, rollback_from_journal, snapshot,
                       validated_write)
 
+from rollback import (AGY_BUCKETS, agy_settings_targets, read_agy_settings,
+                      render_agy_rules, private_bytes)
+
 PROVIDER_CLIS = {"antigravity": "agy", "codex": "codex", "grok": "grok"}
 
 SKILL_ROOTS = {"codex": ".codex/skills", "antigravity": ".gemini/config/skills",
                "grok": ".grok/skills"}
 LEGACY_PROFILE_NAMES = ("Orchestrator", "Orchestrator-Carbon")
 FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
-              "after_profiles_write", "after_reload2", "after_skills_link")
+              "after_profiles_write", "after_reload2", "after_skills_link", "after_agy_settings_write")
 
 
 def validate_skill_name(name):
@@ -279,6 +283,49 @@ def download_external(skills, home):
     return result
 
 
+def agy_settings_plan(home, home_dir, managed, template=None):
+    template = template or read_json(ROOT / "config/agy-permissions.template.json")
+    previous = {item["path"]: item["rules"] for item in managed.get("agySettings", [])}
+    plan = []
+    # Complete preflight before creating receipts, directories or any config.
+    for path in agy_settings_targets(home, home_dir):
+        current, raw = read_agy_settings(path)
+        rules = render_agy_rules(template, home, home_dir, path)
+        result = copy.deepcopy(current)
+        permissions = result.setdefault("permissions", {})
+        added, removed = {}, {}
+        old = previous.get(str(path), {})
+        for key in AGY_BUCKETS:
+            existing = permissions.get(key, [])
+            retired = set(old.get(key, [])) - set(rules[key])
+            removed[key] = [{"index": i, "value": rule} for i, rule in enumerate(existing) if rule in retired]
+            kept = [rule for rule in existing if rule not in retired]
+            added[key] = [rule for rule in rules[key] if rule not in kept]
+            permissions[key] = list(dict.fromkeys(kept + rules[key]))
+        plan.append({"path": str(path), "existed": raw is not None,
+                     "previousMode": stat.S_IMODE(path.stat().st_mode) if raw is not None else None,
+                     "previousMtimeNs": path.stat().st_mtime_ns if raw is not None else None,
+                     "previousAtimeNs": path.stat().st_atime_ns if raw is not None else None,
+                     "previousPermissions": "permissions" in current,
+                     "previousBuckets": list(current.get("permissions", {})),
+                     "added": added, "removed": removed, "rules": rules,
+                     "afterHash": hashlib.sha256(json_bytes(result)).hexdigest(),
+                     "data": result, "raw": raw})
+    return plan
+
+
+def json_bytes(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def agy_plan_summary(plan):
+    return [{"path": item["path"], "existed": item["existed"],
+             "permissionsRepair": item["previousMode"] != 0o600,
+             "added": {key: len(value) for key, value in item["added"].items()},
+             "removed": {key: len(value) for key, value in item["removed"].items()}}
+            for item in plan]
+
+
 def install(args):
     if args.home_dir is None:
         args.home_dir = default_home_dir(args.paseo_home)
@@ -297,6 +344,7 @@ def install(args):
     state_path = home / "kit-state.json"
     previous_state = read_json(state_path) if state_path.exists() else None
     managed = (previous_state or {}).get("managed", {})
+    agy_plan = agy_settings_plan(home, home_dir, managed)
     owned_roots = [home / "kit-receipts", home / "kit-cache"]
     if (previous_state or {}).get("repoPath"):
         owned_roots.append(Path(previous_state["repoPath"]))
@@ -329,6 +377,7 @@ def install(args):
     core_ready = any(available_clis.values())
     receipt = {"ok": True, "status": "ready" if core_ready else "CORE_NOT_READY",
                "paseoHome": str(home), "packs": names, "coreReady": core_ready,
+               "agySettings": agy_plan_summary(agy_plan),
                "externalSkillsEnabled": args.install_external_skills,
                "disableAutoArchive": args.disable_auto_archive,
                "injectIntoAgents": config.get("daemon", {}).get("mcp", {}).get("injectIntoAgents"),
@@ -380,7 +429,7 @@ def install(args):
                    "profiles": {"present": "agentProfiles" in config.get("daemon", {}), "ids": sorted(ids),
                                 "original": [{"index": i, "value": copy.deepcopy(p)}
                                              for i, p in enumerate(old_profiles) if p["id"] in ids]},
-                   "absentContainers": absent_containers}, "links": links, "createdParents": []}
+                   "absentContainers": absent_containers}, "links": links, "createdParents": [], "agySettings": []}
     private_json(journal_path, journal)
     receipt.update(journal=str(journal_path), receipt=str(receipt_path), backup=str(backup))
 
@@ -394,6 +443,21 @@ def install(args):
 
     try:
         fail_at("after_backup")
+        stage("writing_agy_settings")
+        for idx, item in enumerate(agy_plan):
+            path = Path(item["path"])
+            entry = {k: v for k, v in item.items() if k not in ("data", "raw", "rules")}
+            if item["existed"]:
+                entry["backup"] = str(directory / f"{stamp}.agy-{idx}.bak")
+                private_bytes(Path(entry["backup"]), item["raw"])
+            else:
+                make_parents(path.parent, journal, journal_path)
+            entry["started"] = True
+            journal["agySettings"].append(entry)
+            private_json(journal_path, journal)
+            if item["raw"] != json_bytes(item["data"]) or item["previousMode"] != 0o600:
+                private_json(path, item["data"])
+        fail_at("after_agy_settings_write")
         stage("writing_providers", providers_started=True)
         provider_config = config.setdefault("agents", {}).setdefault("providers", {})
         for key in deprecated_providers - workers.keys():
@@ -481,7 +545,8 @@ def install(args):
                  "disableAutoArchive": args.disable_auto_archive,
                  "keepExistingProfiles": args.keep_existing_profiles,
                  "managed": {"providers": list(workers), "profileIds": [p["id"] for p in templates],
-                             "localSkills": local, "externalSkills": [s["name"] for s in external]},
+                             "localSkills": local, "externalSkills": [s["name"] for s in external],
+                             "agySettings": [{"path": i["path"], "rules": i["rules"]} for i in agy_plan]},
                  "history": history[-5:]}
         stage("writing_state", state_started=True)
         private_json(state_path, state)

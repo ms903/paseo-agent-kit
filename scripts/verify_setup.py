@@ -10,7 +10,8 @@ import sys
 
 sys.dont_write_bytecode = True
 from rollback import default_paseo_home, default_home_dir, agent_tools_enabled
-from rollback import DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_check
+from rollback import (DEFAULT_PROBE, ROOT, KitError, probe, read_json, schema_check,
+                      agy_settings_targets, read_agy_settings, render_agy_rules)
 from install import SKILL_ROOTS, profile_readiness, provider_catalog, selected_packs, PROVIDER_CLIS
 
 PROTECTED_SKILLS = ("frontend-design", "deep-learning-training", "cityu-hpc", "eehpc", "codex-ppt")
@@ -97,6 +98,33 @@ def verify(args, cli_models=None):
     capabilities = probe(home, args.cwd, args.probe_script, readonly=True) if available["node"] else {}
     daemon = config.get("daemon", {})
     errors = []
+    agy_settings = []
+    try:
+        targets = agy_settings_targets(home, home_dir)
+        agy_template = read_json(ROOT / "config/agy-permissions.template.json")
+        for path in targets:
+            codes = []
+            try:
+                data, raw = read_agy_settings(path)
+                if raw is None:
+                    codes.append("AGY_SETTINGS_MISSING")
+                else:
+                    if stat.S_IMODE(path.stat().st_mode) != 0o600:
+                        codes.append("AGY_SETTINGS_PERMISSIONS")
+                    rules = render_agy_rules(agy_template, home, home_dir, path)
+                    if any(not set(value) <= set(data.get("permissions", {}).get(key, []))
+                           for key, value in rules.items()):
+                        codes.append("AGY_SETTINGS_DRIFT")
+                    if data.get("toolPermission") == "strict":
+                        codes.append("AGY_SETTINGS_STRICT_CONFLICT")
+            except KitError as error:
+                codes.append(str(error))
+                if str(error) == "AGY_SETTINGS_INVALID_JSON":
+                    codes.append("AGY_SETTINGS_DRIFT")
+            errors.extend(codes)
+            agy_settings.append({"path": str(path), "ok": not codes, "errors": codes})
+    except KitError as error:
+        errors.append(str(error))
     core_ready = any(available[cli] for cli in PROVIDER_CLIS.values())
     if not core_ready:
         errors.append("CORE_NOT_READY")
@@ -219,7 +247,7 @@ def verify(args, cli_models=None):
             "agentToolsEnabled": agent_tools_enabled(daemon, capabilities.get("paseoVersion")),
             "autoArchiveAfterMerge": safe_boolean(daemon.get("autoArchiveAfterMerge")),
             "availableCommands": available, "daemonReachable": capabilities.get("daemonReachable", False),
-            "workers": workers, "kitProfiles": kit_profiles, "pendingProviders": pending_providers,
+            "agySettings": agy_settings, "workers": workers, "kitProfiles": kit_profiles, "pendingProviders": pending_providers,
             "legacyProfiles": [{key: p[key] for key in ("id", "name", "provider") if key in p}
                                for p in profiles if not p["id"].startswith("kit_")],
             "antigravityProfiles": antigravity_profiles, "skillDirectories": directories, "latestJournal": latest(".journal.json"),

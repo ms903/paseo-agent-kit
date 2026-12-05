@@ -13,12 +13,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
+KIT_VERSION = json.loads((ROOT / "kit.lock.json").read_text())["kitVersion"]
 NODE = shutil.which("node")
 REAL_CLI = Path(os.environ.get("PASEO_CLI_DIR", str(Path(shutil.which("paseo")).resolve().parents[1])))
 SECRET = "KIT_CANARY_API_KEY_DO_NOT_PRINT_123456789"
 PASSWORD = "$2b$12$" + "PasswordCanaryDoNotPrint".ljust(53, "x")
 FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
-              "after_profiles_write", "after_reload2", "after_skills_link")
+              "after_profiles_write", "after_reload2", "after_skills_link", "after_agy_settings_write")
 
 
 def write_json(path, data):
@@ -414,7 +415,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.4.1")
+        self.assertEqual(lock["kitVersion"], KIT_VERSION)
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -995,41 +996,15 @@ export function createHostClient(listen, options) {
             self.assertIn("thinking_unverified", reasons)
             self.assertIn("cli_catalog_unverified", reasons)
 
-    def test_v141_realtime_steer_contracts_and_upgrade(self):
-        leads = [p for p in self.templates if p["id"].startswith("kit_orchestrator_")]
-        agy = [p for p in self.templates if p["id"].startswith("kit_agy_orchestrator_")]
-        self.assertEqual(len(leads), 2)
-        self.assertEqual(len(agy), 3)
-        sources = {
-            "skill": (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text(),
-            "design": (ROOT / "docs/DESIGN_v2.8.md").read_text(),
-            **{p["id"]: p["systemPrompt"] for p in leads},
-        }
-        for source, text in sources.items():
-            with self.subTest(source=source):
-                for phrase in ('activeTurnBehavior: "interrupt"', 'activeTurnBehavior: "steer"',
-                               'activeTurnBehavior: "queue"', "codex", "antigravity", "grok",
-                               "turn/steer", "steerDeferredPrompt", "Steering the running turn...",
-                               "queue", "WaitMsBeforeAsync: 10000", 'manage_task(Action: "kill")',
-                               "<5s", "task-*", "deferTurnOnRunningTools", "Send behavior",
-                               "Paseo-Lead", "AGY-Orchestrator", "单长会话"):
-                    self.assertIn(phrase, text)
-        for profile in agy:
-            self.assertNotIn("thinkingOptionId", profile)
-            for field in ("notes", "systemPrompt"):
-                with self.subTest(profile=profile["id"], field=field):
-                    for phrase in ("Send behavior", "Steer", 'activeTurnBehavior: "interrupt"',
-                                   "antigravity", "grok", "Paseo-Lead", "单长会话"):
-                        self.assertIn(phrase, profile[field])
-
-        # Install the actual preceding release into an isolated HOME, including
-        # its old prompts and state, so rollback checks a real v1.4.0 artifact.
-        repo = self.root / "v140-kit"
+    def test_previous_release_upgrade_and_rollback(self):
+        # Install the genuine preceding release in an isolated HOME, including
+        # its old scripts, prompts and state, then check candidate migration.
+        repo = self.root / "previous-kit"
         shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        for relative in ("kit.lock.json", "config/agent-profiles.template.json"):
+        for relative in ("kit.lock.json", "config/agent-profiles.template.json", "scripts/install.py", "scripts/rollback.py"):
             old = subprocess.check_output(
                 ["git", "-C", str(ROOT), "show",
-                 "9ea952e2317a71f233958608bc56d030de9e9bcb:" + relative])
+                 "911ba3e2fa15ad12b0d93318dd32179f4b0000a4:" + relative])
             (repo / relative).write_bytes(old)
         result = subprocess.run(
             [sys.executable, "-B", str(repo / "scripts/install.py"), "--packs", "core",
@@ -1042,17 +1017,17 @@ export function createHostClient(listen, options) {
         old_state = state_path.read_bytes()
         old_config = self.config_path.read_bytes()
         old_links = {str(p): str(p.readlink()) for p in self.home.rglob("*") if p.is_symlink()}
-        self.assertEqual(json.loads(old_state)["kitVersion"], "1.4.0")
+        self.assertEqual(json.loads(old_state)["kitVersion"], "1.4.1")
         plan = self.run_script("upgrade.py", "--plan")
-        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.4.0", "1.4.1"))
-        self.assertEqual(set(plan["profiles"]["update"]), {p["id"] for p in leads + agy})
+        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.4.1", KIT_VERSION))
+        self.assertEqual(set(plan["profiles"]["update"]), {p["id"] for p in self.templates})
         result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(result["status"], "upgraded")
         verification = self.run_script("verify_setup.py")
         self.assertTrue(verification["ok"])
-        self.assertEqual(verification["kitState"]["kitVersion"], "1.4.1")
+        self.assertEqual(verification["kitState"]["kitVersion"], KIT_VERSION)
         installed = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"]}
-        for profile in leads + agy:
+        for profile in self.templates:
             self.assertEqual(installed[profile["id"]]["systemPrompt"], profile["systemPrompt"])
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(state_path.read_bytes(), old_state)
@@ -1093,19 +1068,244 @@ export function createHostClient(listen, options) {
                 with self.subTest(source=source, retired=phrase):
                     self.assertNotIn(phrase, text)
 
-    def test_v130_static_contracts(self):
-        skill = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
-        text = (ROOT / "config/agent-profiles.template.json").read_text()
-        for content in (skill, text):
-            self.assertNotIn("内置轻量 research 子代理", content)
-            self.assertIn("Fire-and-End-Turn", content)
-        for profile in self.templates:
-            if profile["id"] in ("kit_orchestrator_neon", "kit_orchestrator_carbon", "kit_frontend_gemini", "kit_fast_worker_hydrogen"):
-                self.assertIn("invoke_subagent", profile["systemPrompt"])
-        for content in (skill, *(p["systemPrompt"] for p in self.templates if p["id"].startswith("kit_orchestrator")),
-                        (ROOT / "docs/DESIGN_v2.8.md").read_text()):
-            self.assertIn("同一回合", content)
-            self.assertIn("禁止轮询", content)
+    def agy_target(self, kit_home=None):
+        return (kit_home or self.home) / ".gemini/antigravity-cli/settings.json"
+
+    def seed_agy(self, value, kit_home=None, mode=0o640):
+        path = self.agy_target(kit_home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value if isinstance(value, bytes) else json.dumps(value).encode())
+        path.chmod(mode)
+        return path
+
+    def test_clean_slate_size_and_protocol_contracts(self):
+        template_path = ROOT / "config/agent-profiles.template.json"
+        skill_path = ROOT / "skills/paseo-orchestrate/SKILL.md"
+        self.assertLess(template_path.stat().st_size, 15000)
+        self.assertLess(skill_path.stat().st_size, 8000)
+        retired = ["v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.3.0", "v1.4.0", "v1.4.1",
+                   "0.18.", "0.19.", "#11166", "#11424", "#11430", "#11583", "#11915",
+                   "steerDeferredPrompt", "deferTurnOnRunningTools", "connection.js", "delivery.js",
+                   "antigravity-worker", "codex-worker", "grok-worker", "gemini-4-neon-xhigh",
+                   "gemini-4-carbon-high", "gemini-4-hydrogen-high", "回到 idle", "回 idle",
+                   "内置轻量 research 子代理"]
+        for path in [template_path, *sorted((ROOT / "skills").glob("*/SKILL.md"))]:
+            text = path.read_text()
+            for word in retired:
+                self.assertNotIn(word, text, str(path))
+        old = json.loads(subprocess.check_output(["git", "-C", str(ROOT), "show",
+            "911ba3e2fa15ad12b0d93318dd32179f4b0000a4:config/agent-profiles.template.json"]))
+        self.assertEqual(len({p["id"] for p in self.templates}), 13)
+        for now, before in zip(self.templates, old):
+            self.assertEqual({k: v for k, v in now.items() if k not in ("notes", "systemPrompt")},
+                             {k: v for k, v in before.items() if k not in ("notes", "systemPrompt")})
+            self.assertLessEqual(len(now["notes"].encode()), 150)
+        for text in [skill_path.read_text(), *(p["systemPrompt"] for p in self.templates
+                                               if p["id"].startswith("kit_orchestrator_"))]:
+            for phrase in ("L0 Direct", "L1 Fast", "L2 Lite", "L3 Heavy", "Fast-Worker",
+                           "Frontend-Gemini", "0 create_agent / 0 list_profiles / 0 改名",
+                           "slot/rev", "notifyOnFinish", "Stop", "Daemon", "list_agents(cwd)",
+                           'activeTurnBehavior: "steer"', 'activeTurnBehavior: "interrupt"',
+                           'activeTurnBehavior: "queue"', "WaitMsBeforeAsync: 10000",
+                           'manage_task(Action: "kill")', "禁止轮询", "同一回合", "用户明示同意"):
+                self.assertIn(phrase, text)
+        for p in self.templates:
+            if p["id"].startswith("kit_orchestrator_"):
+                self.assertLessEqual(len(p["systemPrompt"].encode()), 3000)
+
+    def test_agy_template_rules_and_real_home_rendering(self):
+        import re
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        from install import agy_settings_plan
+        profiles = self.antigravity_profiles()
+        template = json.loads((ROOT / "config/agy-permissions.template.json").read_text())
+        self.assertNotIn("toolPermission", template)
+        for rules in template["permissions"].values():
+            for rule in rules:
+                self.assertRegex(rule, r"^(command|read_file|write_file|read_url|execute_url|mcp|unsandboxed)\(.*\)$")
+        self.assertNotIn("command(git)", template["permissions"]["allow"])
+        self.assertNotIn("command(bash)", template["permissions"]["allow"])
+        for item in agy_settings_plan(self.paseo_home, self.home, {}):
+            rules = item["rules"]
+            target = Path(item["path"])
+            self.assertEqual(len(rules["deny"]), len(set(rules["deny"])))
+            self.assertIn(f"read_file({self.home}/.ssh)", rules["deny"])
+            self.assertIn(f"read_file({target.parent.parent})", rules["allow"])
+            self.assertIn(f"write_file({target})", rules["deny"])
+            self.assertNotIn(f"read_file({target.parent.parent})", rules["deny"])
+            self.assertNotIn("{{", json.dumps(rules))
+
+    def test_agy_merge_multi_home_private_backup_and_exact_rollback(self):
+        profiles = self.antigravity_profiles()
+        original = b'{  "model" : "personal",\n "colorScheme":"dark", "trustedWorkspaces":["/local"], "private":"' + SECRET.encode() + b'", "permissions":{"allow":["command(local-tool)","command(ls)"],"ask":["command(custom)"]}}\n\n'
+        host = self.seed_agy(original)
+        account = self.seed_agy({"model": "account"}, profiles / "p1/kit-home", 0o644)
+        account_raw = account.read_bytes()
+        before_profiles = tree_snapshot(profiles)
+        receipt = self.install()
+        self.assertNotIn(SECRET, json.dumps(receipt))
+        for path in (host, account, self.agy_target(profiles / "p2/kit-home")):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertIn("command(git status)", json.loads(path.read_text())["permissions"]["allow"])
+        data = json.loads(host.read_text())
+        self.assertEqual(data["permissions"]["allow"][:2], ["command(local-tool)", "command(ls)"])
+        self.assertEqual(data["trustedWorkspaces"], ["/local"])
+        journal = json.loads(Path(receipt["journal"]).read_text())
+        for entry in journal["agySettings"]:
+            if entry["existed"]:
+                self.assertEqual(stat.S_IMODE(Path(entry["backup"]).stat().st_mode), 0o600)
+        self.run_script("rollback.py", receipt["journal"])
+        self.assertEqual(host.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o640)
+        self.assertEqual(account.read_bytes(), account_raw)
+        self.assertEqual(tree_snapshot(profiles), before_profiles)
+
+    def test_agy_retired_rules_and_owned_rollback_preserve_user_edits(self):
+        path = self.seed_agy({"model": "before", "permissions": {"allow": ["command(first)", "command(retired)", "command(last)"]}})
+        write_json(self.paseo_home / "kit-state.json", {"managed": {"agySettings": [
+            {"path": str(path), "rules": {"allow": ["command(retired)"]}}]}})
+        receipt = self.install()
+        current = json.loads(path.read_text())
+        self.assertNotIn("command(retired)", current["permissions"]["allow"])
+        current["model"] = "changed by user"
+        current["newField"] = SECRET
+        current["permissions"]["allow"].append("command(user-added)")
+        write_json(path, current)
+        self.run_script("rollback.py", receipt["journal"])
+        actual = json.loads(path.read_text())
+        self.assertEqual(actual["model"], "changed by user")
+        self.assertEqual(actual["newField"], SECRET)
+        self.assertEqual(actual["permissions"], {"allow": ["command(first)", "command(retired)", "command(last)", "command(user-added)"]})
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_agy_new_file_owned_rollback_keeps_postinstall_fields(self):
+        receipt = self.install()
+        path = self.agy_target()
+        current = json.loads(path.read_text())
+        current["model"] = "user chose this"
+        write_json(path, current)
+        self.run_script("rollback.py", receipt["journal"])
+        self.assertEqual(json.loads(path.read_text()), {"model": "user chose this"})
+
+    def test_agy_invalid_json_and_types_preflight_zero_writes(self):
+        profiles = self.antigravity_profiles()
+        path = self.agy_target(profiles / "p2/kit-home")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for raw in (b'{broken', b'[]', b'null', b'{"model":NaN}', b'{"permissions":[]}',
+                    b'{"permissions":{"allow":false}}', b'{"permissions":{"ask":[7]}}',
+                    b'{"permissions":{"deny":null}}'):
+            path.write_bytes(raw)
+            before = tree_snapshot(self.root)
+            for script, flags in (("install.py", ()), ("install.py", ("--dry-run",)),
+                                  ("upgrade.py", ("--plan",)), ("upgrade.py", ("--check",)),
+                                  ("upgrade.py", ("--dry-run",))):
+                result = self.run_script(script, *flags, expected=1)
+                self.assertEqual(result["error"], "AGY_SETTINGS_INVALID_JSON")
+                self.assertEqual(tree_snapshot(self.root), before)
+
+    def test_readonly_modes_refuse_fetch_without_writing(self):
+        before = tree_snapshot(self.root)
+        for flag in ("--check", "--plan", "--dry-run"):
+            result = self.run_script("upgrade.py", flag, "--fetch", expected=1)
+            self.assertEqual(result["error"], "READONLY_FETCH_REFUSED")
+            self.assertEqual(tree_snapshot(self.root), before)
+
+    def test_agy_symlink_file_and_parent_preflight_zero_writes(self):
+        profiles = self.antigravity_profiles()
+        base = profiles / "p3/kit-home"
+        base.mkdir(parents=True)
+        external = self.root / "external"
+        external.mkdir()
+        for relative in (".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/settings.json"):
+            path = base / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(external, target_is_directory=True)
+            before = tree_snapshot(self.root)
+            for script, flags in (("install.py", ()), ("install.py", ("--dry-run",)), ("upgrade.py", ("--plan",))):
+                result = self.run_script(script, *flags, expected=1)
+                self.assertEqual(result["error"], "AGY_SETTINGS_SYMLINK_REFUSED")
+                self.assertEqual(tree_snapshot(self.root), before)
+            path.unlink()
+
+    def test_agy_verify_drift_strict_missing_and_repair_new_account(self):
+        self.install()
+        path = self.agy_target()
+        good = path.read_bytes()
+        path.chmod(0o644)
+        result = self.run_script("verify_setup.py", expected=1)
+        self.assertIn("AGY_SETTINGS_PERMISSIONS", result["errors"])
+        path.chmod(0o600)
+        data = json.loads(good)
+        data["permissions"]["allow"].remove("command(git status)")
+        data["toolPermission"] = "strict"
+        write_json(path, data)
+        before = tree_snapshot(self.root)
+        result = self.run_script("verify_setup.py", expected=1)
+        self.assertIn("AGY_SETTINGS_DRIFT", result["errors"])
+        self.assertIn("AGY_SETTINGS_STRICT_CONFLICT", result["errors"])
+        self.assertEqual(tree_snapshot(self.root), before)
+        path.write_text("broken JSON")
+        result = self.run_script("verify_setup.py", expected=1)
+        self.assertIn("AGY_SETTINGS_DRIFT", result["errors"])
+        path.write_bytes(good)
+        new_home = self.paseo_home / "plugin-data/antigravity-accounts/profiles/new/kit-home"
+        new_home.mkdir(parents=True)
+        result = self.run_script("verify_setup.py", expected=1)
+        self.assertIn("AGY_SETTINGS_MISSING", result["errors"])
+        before = tree_snapshot(self.root)
+        preview = self.run_script("upgrade.py", "--plan")
+        self.assertTrue(any(not item["existed"] for item in preview["agySettings"]))
+        self.assertEqual(tree_snapshot(self.root), before)
+        self.run_script("upgrade.py", "--repair")
+        self.assertTrue(self.agy_target(new_home).is_file())
+        self.assertTrue(self.run_script("verify_setup.py")["ok"])
+
+    def test_agy_rollback_preserves_conflicting_replacements(self):
+        receipt = self.install()
+        path = self.agy_target()
+        good = path.read_bytes()
+        for kind in ("broken", "directory", "symlink"):
+            path.unlink()
+            if kind == "broken":
+                path.write_text("broken")
+            elif kind == "directory":
+                path.mkdir()
+            else:
+                path.symlink_to(self.config_path)
+            result = self.run_script("rollback.py", receipt["journal"], expected=1)
+            self.assertEqual(result["error"], "ROLLBACK_SETTINGS_CONFLICT")
+            if kind == "directory":
+                path.rmdir()
+                path.write_bytes(good)
+            else:
+                path.unlink()
+                path.write_bytes(good)
+        self.run_script("rollback.py", receipt["journal"])
+
+    def test_agy_failure_restores_original_bytes_and_removes_created_parents(self):
+        profiles = self.antigravity_profiles()
+        original = b'{ "model" : "before" }\n'
+        path = self.seed_agy(original)
+        before = tree_snapshot(profiles)
+        result = self.install("--simulate-fail-at", "after_agy_settings_write", expected=1)
+        self.assertTrue(result["rollback"]["ok"])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        self.assertEqual(tree_snapshot(profiles), before)
+
+    def test_agy_cleanup_retains_referenced_private_backups(self):
+        receipt = self.install()
+        self.seed_agy(json.loads(self.agy_target().read_text()))
+        repaired = self.run_script("upgrade.py", "--repair", "--keep-history", "1")
+        journal = json.loads(Path(repaired["installation"]["journal"]).read_text())
+        backup = Path(journal["agySettings"][0]["backup"])
+        self.assertTrue(backup.is_file())
+        orphan = backup.parent / "orphan.agy-9.bak"
+        orphan.write_text("unused")
+        self.run_script("upgrade.py", "--repair", "--keep-history", "1")
+        self.assertFalse(orphan.exists())
+        self.assertTrue(backup.is_file())
 
     def test_agent_tools_version_and_switches(self):
         sys.path.insert(0, str(SCRIPTS))
@@ -1191,11 +1391,11 @@ export function createHostClient(listen, options) {
         write_json(self.config_path, config)
         before = state_path.read_bytes()
         plan = self.run_script("upgrade.py", "--plan")
-        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.2.0", "1.4.1"))
+        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.2.0", KIT_VERSION))
         self.assertIn("kit_orchestrator_neon", plan["profiles"]["update"])
         result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(result["status"], "upgraded")
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.1")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], KIT_VERSION)
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(json.loads(state_path.read_text()), json.loads(before))
         self.assertEqual(self.config(), config)
@@ -1258,7 +1458,7 @@ export function createHostClient(listen, options) {
         self.assertEqual(result["status"], "upgraded")
         state_path = self.paseo_home / "kit-state.json"
         state = json.loads(state_path.read_text())
-        self.assertEqual(state["kitVersion"], "1.4.1")
+        self.assertEqual(state["kitVersion"], KIT_VERSION)
         self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
         self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
@@ -1294,7 +1494,7 @@ export function createHostClient(listen, options) {
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")}
         self.assertEqual(len(profiles), 13)
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.1")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], KIT_VERSION)
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(self.config(), old_config)
@@ -1315,7 +1515,7 @@ export function createHostClient(listen, options) {
             before = tree_snapshot(self.root)
             repo_before = tree_snapshot(ROOT)
             result = self.run_script("upgrade.py", *flags)
-            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.4.1")
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else KIT_VERSION)
             self.assertEqual(before, tree_snapshot(self.root))
             self.assertEqual(repo_before, tree_snapshot(ROOT))
 
