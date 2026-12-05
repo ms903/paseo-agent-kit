@@ -23,7 +23,7 @@ description: 通用 Paseo 多 Agent 主控编排 SOP。用于复杂开发、全�
 - **L3 启动后**：记录 `l3UserApproved=true`，使用完整黑板（`01-spec.md` + `plan_rev` 权威计划），worktree 按第 7 节判断；Planner-GPT 只指真实隐患与更简路径，不写长篇论文。
 - **不降档**：所有 Profile 的 thinkingOptionId 保持不变，靠减少会话与上下文提速。
 
-以下外部编排路径适用于 Paseo-Lead（可选 AGY-Orchestrator 内部闭环见角色路由）。严禁调用 AGY 原生子代理与编排/定时工具（invoke_subagent、define_subagent、manage_subagents、send_message、run_workflow、swarm、AGY 内置 schedule），严禁留未设 IsDaemon: true 的后台命令挂住当前 Turn；Paseo antigravity 适配器的 deferTurnOnRunningTools 会强行挂起主会话 Turn，导致子 Agent 完成通知退化进 queue 排队。小范围自查由主控直接用 read_file 或秒级同步命令，跨文件大范围只读探索或需独立上下文时一律走 Paseo create_agent（如 Fast-Worker、Planner-GPT、Researcher-Grok）。派单即收尾（Fire-and-End-Turn）：调用 create_agent / send_agent_prompt 派出异步子 Agent 后，完成同批次必要并行派单与状态落盘即止，必须立即结束当前回合，绝不边等 Paseo 子 Agent 边跑本地耗时操作。支持同批并行派发多个 Paseo 子 Agent（活跃上限 3–5）：主控在同一回合内（优先同一步并行调用 create_agent）一次性发完本批全部派单并完成必要的最小状态落盘后，立即结束当前回合。禁止的是派完本批后继续调用 AGY 内置子代理或跑耗时本地命令占住回合，绝不限制同批次多个子 Agent。多个子 Agent 陆续回调唤醒主控时，若同批其余子 Agent 仍在运行且无需立即干预，仅落盘/归档已完成者即刻再次结束当前回合，禁止轮询死等。即便极快子 Agent 在发完同批其余派单的 1–2 秒内先完成，Paseo 0.19.1 也会安全暂存进宿主机持久化 queue，主控一收尾即刻接住。外部 Worker 必须附精准上下文包：精确路径+行号、相关调用者、不变量、可写范围、plan_rev、测试命令、停止条件、回报与输出预算；禁止让 Worker 从头通读全仓。实现回报只给改动、证据与实际阻碍，完整日志落盘不灌会话。
+以下外部编排路径适用于 Paseo-Lead（可选 AGY-Orchestrator 内部闭环见角色路由）。严禁调用 AGY 原生子代理与编排/定时工具（invoke_subagent、define_subagent、manage_subagents、send_message、run_workflow、swarm、AGY 内置 schedule），严禁留未设 IsDaemon: true 的后台命令挂住当前 Turn；Paseo antigravity 适配器的 deferTurnOnRunningTools 会强行挂起主会话 Turn，导致子 Agent 完成通知退化进 queue 排队。主控本地 run_command 仅限 <5s 的极短只读自查，必须显式传 WaitMsBeforeAsync: 10000；严禁传 500 等短超时自动转后台 task-*。耗时测试/构建/抓取一律派子 Agent。一旦意外产生非守护后台 task-*，必须在收尾前等待其秒级结束或立即调用 manage_task(Action: "kill") 清理，避免 deferTurnOnRunningTools 挂住主会话，导致人类消息排队。小范围自查由主控直接用 read_file，跨文件大范围只读探索或需独立上下文时一律走 Paseo create_agent（如 Fast-Worker、Planner-GPT、Researcher-Grok）。派单即收尾（Fire-and-End-Turn）：调用 create_agent / send_agent_prompt 派出异步子 Agent 后，完成同批次必要并行派单与状态落盘即止，必须立即结束当前回合，绝不边等 Paseo 子 Agent 边跑本地耗时操作。支持同批并行派发多个 Paseo 子 Agent（活跃上限 3–5）：主控在同一回合内（优先同一步并行调用 create_agent）一次性发完本批全部派单并完成必要的最小状态落盘后，立即结束当前回合。禁止的是派完本批后继续调用 AGY 内置子代理或跑耗时本地命令占住回合，绝不限制同批次多个子 Agent。多个子 Agent 陆续回调唤醒主控时，若同批其余子 Agent 仍在运行且无需立即干预，仅落盘/归档已完成者即刻再次结束当前回合，禁止轮询死等。即便极快子 Agent 在发完同批其余派单的 1–2 秒内先完成，Paseo 0.19.1 也会安全暂存进宿主机持久化 queue，主控一收尾即刻接住。外部 Worker 必须附精准上下文包：精确路径+行号、相关调用者、不变量、可写范围、plan_rev、测试命令、停止条件、回报与输出预算；禁止让 Worker 从头通读全仓。实现回报只给改动、证据与实际阻碍，完整日志落盘不灌会话。
 
 ### 审美与前端硬路由
 
@@ -79,9 +79,17 @@ Worktree 默认不开：单任务顺序开发且主目录干净时直接在当�
 L2/L3 一律从最新基线切 <type>/<short-slug> 分支，严禁在 main/master 直接大改；记录 baseSha、branch、useWorktree。无逐次明确授权，严禁 git push、git push --force、git reset --hard 丢弃未备份提交、删除未合并分支、改写远端历史。严禁提交 .paseo-runs/、临时日志、敏感配置或私图。main 未前移时经许可合入并删分支；main 前移或多分支必先在独立集成分支合入终验。
 Worktree 禁 editable install 指回主仓，唯一产物外置；归档前查 list_workspaces(includeBackground: true) 与 git worktree list。
 
-## 8. 主控消息投递
+## 8. 双向实时转向
 
-Paseo 0.19.1（#11915）与 0.19.0（#11583 / #11424）：Agent 间 send_agent_prompt 与子 Agent notifyOnFinish 默认均为 steer，目标 Provider 不支持实时 steer 时自动退回宿主机持久化的 queue 等待回合结束，不再误中断运行中回合；主控须查看返回 guidance 判断是已注入当前回合还是排队等待。若消息必须送达且不应打扰即将收尾的回合或系下一阶段任务，显式传 activeTurnBehavior: "queue"；跑偏止损传 activeTurnBehavior: "interrupt"，会按序携带此前已排队的 agent 消息。子 Agent 主动调 send_agent_prompt 汇报后，只有直接收尾且未新开工具/turn 才跳过重复完成通知。
+### 主控 → 子 Agent：按 Provider 显式投递
+
+主控 → 运行中子 Agent：send_agent_prompt 必须按目标 Provider 显式路由 activeTurnBehavior。codex（Developer / Validator / Planner-GPT / Specialist-Astra）支持真正 turn/steer RPC，中途增量引导/补充约束用 activeTurnBehavior: "steer"，明显跑偏/改错范围用 activeTurnBehavior: "interrupt"，不急的后续步骤用 activeTurnBehavior: "queue"。antigravity（Neon-Worker / Frontend-Gemini / Fast-Worker）因 deferTurnOnRunningTools 声明 prompt.steer，canSteer=true；严禁轻信返回 guidance: "Steering the running turn..."：steerDeferredPrompt 仅在 active.deferred != null 时放行，常规思考/编辑/同步命令期间报 unavailable，Agent 消息 allowReplace=false，delivery 会静默降级 queue。grok（Researcher-Grok）通用 ACP 的 canSteer=false，默认 steer 也退化 queue。因此对 antigravity / grok 凡需即时生效的纠偏、改方向、补约束或止损，严禁依赖默认 steer，必须显式传 activeTurnBehavior: "interrupt"；干净中止当前运行，保留完整会话上下文并按序携带此前已排队的 agent 消息立即重开执行。仅明确可等当前工作完成的后续任务传 activeTurnBehavior: "queue"。
+
+子 Agent 主动调 send_agent_prompt 汇报后，只有直接收尾且未新开工具/turn 才跳过重复完成通知。
+
+### 用户 → 主控：保持即时响应
+
+用户 → 主控：Paseo-Lead 派单收尾且无本地挂起任务时，主会话 isActive === false，即使后台有 1–5 个子 Agent 运行，用户新指令也立即启动，由主控按 Provider 转发 steer / interrupt，不因子 Agent 运行而排队。AGY-Orchestrator 是内部 Planner + Hydrogen 执行期间持续运行的单长会话闭环；频繁需中途插话转向多路子 Agent 时优先选 Paseo-Lead。确认客户端 Settings → Chat → Send behavior 设为 Steer；Queue 会强制排队，默认 Steer 下人类消息允许 allowReplace=true 即时打断替换。
 
 严禁在面向用户的回复中出现 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语；多路并行子 Agent 陆续回调、尚无需用户决策时，主控后台静默落盘归档即可，等本批收齐后一次性向用户汇报结论。
 

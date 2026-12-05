@@ -414,7 +414,7 @@ else: sys.exit(3)
 
     def test_kit_lock_all_external_skills_pinned_valid(self):
         lock = json.loads((ROOT / "kit.lock.json").read_text())
-        self.assertEqual(lock["kitVersion"], "1.4.0")
+        self.assertEqual(lock["kitVersion"], "1.4.1")
         skills = [skill for pack in lock["packs"].values() for skill in pack["externalSkills"]]
         self.assertEqual(len(skills), 10)
         self.assertEqual(len({skill["name"] for skill in skills}), 10)
@@ -995,6 +995,71 @@ export function createHostClient(listen, options) {
             self.assertIn("thinking_unverified", reasons)
             self.assertIn("cli_catalog_unverified", reasons)
 
+    def test_v141_realtime_steer_contracts_and_upgrade(self):
+        leads = [p for p in self.templates if p["id"].startswith("kit_orchestrator_")]
+        agy = [p for p in self.templates if p["id"].startswith("kit_agy_orchestrator_")]
+        self.assertEqual(len(leads), 2)
+        self.assertEqual(len(agy), 3)
+        sources = {
+            "skill": (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text(),
+            "design": (ROOT / "docs/DESIGN_v2.8.md").read_text(),
+            **{p["id"]: p["systemPrompt"] for p in leads},
+        }
+        for source, text in sources.items():
+            with self.subTest(source=source):
+                for phrase in ('activeTurnBehavior: "interrupt"', 'activeTurnBehavior: "steer"',
+                               'activeTurnBehavior: "queue"', "codex", "antigravity", "grok",
+                               "turn/steer", "steerDeferredPrompt", "Steering the running turn...",
+                               "queue", "WaitMsBeforeAsync: 10000", 'manage_task(Action: "kill")',
+                               "<5s", "task-*", "deferTurnOnRunningTools", "Send behavior",
+                               "Paseo-Lead", "AGY-Orchestrator", "单长会话"):
+                    self.assertIn(phrase, text)
+        for profile in agy:
+            self.assertNotIn("thinkingOptionId", profile)
+            for field in ("notes", "systemPrompt"):
+                with self.subTest(profile=profile["id"], field=field):
+                    for phrase in ("Send behavior", "Steer", 'activeTurnBehavior: "interrupt"',
+                                   "antigravity", "grok", "Paseo-Lead", "单长会话"):
+                        self.assertIn(phrase, profile[field])
+
+        # Install the actual preceding release into an isolated HOME, including
+        # its old prompts and state, so rollback checks a real v1.4.0 artifact.
+        repo = self.root / "v140-kit"
+        shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        for relative in ("kit.lock.json", "config/agent-profiles.template.json"):
+            old = subprocess.check_output(
+                ["git", "-C", str(ROOT), "show",
+                 "9ea952e2317a71f233958608bc56d030de9e9bcb:" + relative])
+            (repo / relative).write_bytes(old)
+        result = subprocess.run(
+            [sys.executable, "-B", str(repo / "scripts/install.py"), "--packs", "core",
+             "--keep-existing-profiles", "--paseo-home", str(self.paseo_home),
+             "--home-dir", str(self.home), "--cwd", str(self.root),
+             "--paseo-bin", str(self.paseo_bin), "--probe-script", str(self.probe_path), "--json"],
+            env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state_path = self.paseo_home / "kit-state.json"
+        old_state = state_path.read_bytes()
+        old_config = self.config_path.read_bytes()
+        old_links = {str(p): str(p.readlink()) for p in self.home.rglob("*") if p.is_symlink()}
+        self.assertEqual(json.loads(old_state)["kitVersion"], "1.4.0")
+        plan = self.run_script("upgrade.py", "--plan")
+        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.4.0", "1.4.1"))
+        self.assertEqual(set(plan["profiles"]["update"]), {p["id"] for p in leads + agy})
+        result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
+        self.assertEqual(result["status"], "upgraded")
+        verification = self.run_script("verify_setup.py")
+        self.assertTrue(verification["ok"])
+        self.assertEqual(verification["kitState"]["kitVersion"], "1.4.1")
+        installed = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"]}
+        for profile in leads + agy:
+            self.assertEqual(installed[profile["id"]]["systemPrompt"], profile["systemPrompt"])
+        self.run_script("upgrade.py", "--rollback")
+        self.assertEqual(state_path.read_bytes(), old_state)
+        self.assertEqual(self.config_path.read_bytes(), old_config)
+        self.assertEqual({str(p): str(p.readlink()) for p in self.home.rglob("*") if p.is_symlink()},
+                         old_links)
+
     def test_v140_contracts_and_codex_security(self):
         sys.path.insert(0, str(SCRIPTS))
         self.addCleanup(sys.path.remove, str(SCRIPTS))
@@ -1126,11 +1191,11 @@ export function createHostClient(listen, options) {
         write_json(self.config_path, config)
         before = state_path.read_bytes()
         plan = self.run_script("upgrade.py", "--plan")
-        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.2.0", "1.4.0"))
+        self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.2.0", "1.4.1"))
         self.assertIn("kit_orchestrator_neon", plan["profiles"]["update"])
         result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(result["status"], "upgraded")
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.0")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.1")
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(json.loads(state_path.read_text()), json.loads(before))
         self.assertEqual(self.config(), config)
@@ -1193,7 +1258,7 @@ export function createHostClient(listen, options) {
         self.assertEqual(result["status"], "upgraded")
         state_path = self.paseo_home / "kit-state.json"
         state = json.loads(state_path.read_text())
-        self.assertEqual(state["kitVersion"], "1.4.0")
+        self.assertEqual(state["kitVersion"], "1.4.1")
         self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
         self.assertNotIn(deprecated, self.config()["daemon"]["agentProfiles"])
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
@@ -1229,7 +1294,7 @@ export function createHostClient(listen, options) {
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")}
         self.assertEqual(len(profiles), 13)
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.0")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.4.1")
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
         self.run_script("upgrade.py", "--rollback")
         self.assertEqual(self.config(), old_config)
@@ -1250,7 +1315,7 @@ export function createHostClient(listen, options) {
             before = tree_snapshot(self.root)
             repo_before = tree_snapshot(ROOT)
             result = self.run_script("upgrade.py", *flags)
-            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.4.0")
+            self.assertEqual(result["toVersion"], json.loads(subprocess.check_output([shutil.which("git"), "-C", str(ROOT), "show", "HEAD:kit.lock.json"]))["kitVersion"] if "--to" in flags else "1.4.1")
             self.assertEqual(before, tree_snapshot(self.root))
             self.assertEqual(repo_before, tree_snapshot(ROOT))
 

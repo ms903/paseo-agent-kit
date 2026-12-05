@@ -1,6 +1,6 @@
-# paseo-agent-kit v1.4.0 · Design v2.8
+# paseo-agent-kit v1.4.1 · Design v2.8.1
 
-基于 plan_rev: rev-3，适配 Paseo 0.19.1。
+v1.4.1 修订基于 plan_rev: rev-1，适配 Paseo 0.19.1。
 
 ## 零新增 Provider 的可逆升级
 
@@ -37,10 +37,18 @@
 - archive_agent 收到回调先核 backgroundWork.count == 0 且无 pendingWork。主动汇报去重仅在汇报后直接收尾、未新开工具/turn 时成立；父归档会把跨工作区与开标签页子 Agent detach 留下，主控收尾前须显式逐个归档。
 - 隔离验收只读候选 checkout 放持久私密目录 <source-checkout>/.paseo-runs/<slug>/frozen-checkout-<sha>（脱离 /tmp）；Validator 可写 cwd 留 /tmp/paseo-verify-<task>-<shortsha>/。
 
+## 双向实时转向修复
+
+主控 → 运行中子 Agent：send_agent_prompt 必须按目标 Provider 显式路由 activeTurnBehavior。codex（Developer / Validator / Planner-GPT / Specialist-Astra）支持真正 turn/steer RPC，中途增量引导/补充约束用 activeTurnBehavior: "steer"，明显跑偏/改错范围用 activeTurnBehavior: "interrupt"，不急的后续步骤用 activeTurnBehavior: "queue"。antigravity（Neon-Worker / Frontend-Gemini / Fast-Worker）因 deferTurnOnRunningTools 声明 prompt.steer，canSteer=true；严禁轻信返回 guidance: "Steering the running turn..."：steerDeferredPrompt 仅在 active.deferred != null 时放行，常规思考/编辑/同步命令期间报 unavailable，Agent 消息 allowReplace=false，delivery 会静默降级 queue。grok（Researcher-Grok）通用 ACP 的 canSteer=false，默认 steer 也退化 queue。因此对 antigravity / grok 凡需即时生效的纠偏、改方向、补约束或止损，严禁依赖默认 steer，必须显式传 activeTurnBehavior: "interrupt"；干净中止当前运行，保留完整会话上下文并按序携带此前已排队的 agent 消息立即重开执行。仅明确可等当前工作完成的后续任务传 activeTurnBehavior: "queue"。
+
+主控本地 run_command 仅限 <5s 的极短只读自查，必须显式传 WaitMsBeforeAsync: 10000；严禁传 500 等短超时自动转后台 task-*。耗时测试/构建/抓取一律派子 Agent。一旦意外产生非守护后台 task-*，必须在收尾前等待其秒级结束或立即调用 manage_task(Action: "kill") 清理，避免 deferTurnOnRunningTools 挂住主会话，导致人类消息排队。
+
+用户 → 主控：Paseo-Lead 派单收尾且无本地挂起任务时，主会话 isActive === false，即使后台有 1–5 个子 Agent 运行，用户新指令也立即启动，由主控按 Provider 转发 steer / interrupt，不因子 Agent 运行而排队。AGY-Orchestrator 是内部 Planner + Hydrogen 执行期间持续运行的单长会话闭环；频繁需中途插话转向多路子 Agent 时优先选 Paseo-Lead。确认客户端 Settings → Chat → Send behavior 设为 Steer；Queue 会强制排队，默认 Steer 下人类消息允许 allowReplace=true 即时打断替换。
+
 ## 异步沟通与安全交付
 
 Fire-and-End-Turn 保留同一回合批量派工与禁止轮询；多路回调后台静默归档，整批收齐再汇报。全部外部子角色显式禁止 paseo CLI 与 mcp_paseo_* 宿主工具。AGY-Orchestrator 仅人工选用，省略 thinkingOptionId，内部执行能力保留。
 
-已有机器标准更新：`python3 scripts/upgrade.py --apply --fetch`，或指定版本 `python3 scripts/upgrade.py --apply --to v1.4.0`。默认 apply 尝试拉取 origin 并快进当前分支；显式 fetch 失败则报错，默认拉取失败可离线继续。`--to main` 拉取后快进本地 main；预检或终验失败精确恢复升级前分支指针和检出状态。check/plan/dry-run 未传 fetch 时严格零写盘。成功后可用 `--rollback` 回退安装配置。
+已有机器标准更新：`python3 scripts/upgrade.py --apply --fetch`，或指定版本 `python3 scripts/upgrade.py --apply --to v1.4.1`。默认 apply 尝试拉取 origin 并快进当前分支；显式 fetch 失败则报错，默认拉取失败可离线继续。`--to main` 拉取后快进本地 main；预检或终验失败精确恢复升级前分支指针和检出状态。check/plan/dry-run 未传 fetch 时严格零写盘。成功后可用 `--rollback` 回退安装配置。
 
 宿主仅要求 paseo + node 和至少一个 agy/codex/grok。缺 CLI 或未启用/未配置的 Provider 角色标 pending_enable，收据列出 pendingProviders；至少一个 Profile enabled 且所有已就绪 Provider 角色通过才为 ready。零 enabled、三侧 CLI 全缺或活跃 Provider 的角色验证失败仍拒绝并回滚。目录写受限沙箱执行 install/apply 必须申请提权写入 ~/.paseo 与 ~/.codex、~/.gemini、~/.grok 技能软链；仅预览不能报成功。完成核对收据 ok == true，verify_setup.py 的 kitState.kitVersion 与 kit.lock.json 一致，并汇报 pendingProviders。验收覆盖迁移/回滚、空思考档、安全漂移和真实 Paseo schema，所有写入在隔离临时 HOME 中完成。

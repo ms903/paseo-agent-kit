@@ -55,18 +55,18 @@ python3 scripts/verify_setup.py
    ```bash
    python3 scripts/upgrade.py --apply --fetch
    # 或指定版本
-   python3 scripts/upgrade.py --apply --to v1.4.0
+   python3 scripts/upgrade.py --apply --to v1.4.1
    ```
 
    默认 `--apply` 会尝试拉取 origin 并快进当前分支；默认拉取失败时可离线继续，`--fetch` 则要求拉取成功。`--to main` 也会先拉取并快进本地 main。`--no-fetch` 仅用于明确不联网的更新。预检或终验失败时恢复升级前分支指针及检出状态。
 2. **沙箱提权硬规**：执行更新的 Agent 若处于目录写受限沙箱（如 Codex `workspace-write`），运行 `install.py` 或 `upgrade.py --apply` 必须申请提权，以写入宿主 `~/.paseo` 配置及 `~/.codex`、`~/.gemini`、`~/.grok` 技能软链。严禁只跑 `--plan` / `--dry-run` 就宣称更新成功。
-3. **完成核对硬规**：确认更新收据 `ok == true`；再执行 `python3 scripts/verify_setup.py --json`，确认其 `ok == true` 且 `kitState.kitVersion` 与仓库 `kit.lock.json` 的 `kitVersion` 一致（当前为 `1.4.0`）。汇报脱敏结果与 `pendingProviders`。
+3. **完成核对硬规**：确认更新收据 `ok == true`；再执行 `python3 scripts/verify_setup.py --json`，确认其 `ok == true` 且 `kitState.kitVersion` 与仓库 `kit.lock.json` 的 `kitVersion` 一致（当前为 `1.4.1`）。汇报脱敏结果与 `pendingProviders`。
 
 宿主需有 `paseo + node` 及至少一个 Agent CLI（`agy` / `codex` / `grok`）。未安装 CLI 或未配置的可选 Provider 对应角色为 `pending_enable`，列入 `pendingProviders`，不导致整单回滚；零可用 Profile、三侧 Agent CLI 全缺，或已就绪 Provider 的模型/思考档/模式校验失败仍触发回滚。
 
-## v1.4.0 升级与修复
+## v1.4.1 升级与修复
 
-适配 Paseo 0.19.1：公开 Client API 零写盘探测，隔离账号 HOME 自动回溯真实目录，按 daemon.tools / 旧 MCP 配置判断 agentToolsEnabled。Paseo-Lead 与外部 Worker 禁用内置子代理与非守护后台任务；可选 AGY-Orchestrator 保留内部 Planner + Hydrogen Executor 执行闭环；主控派单即收尾。消息默认 steer，不支持时持久化 queue；预览直接打开 localhost 实际端口。详见 docs/DESIGN_v2.8.md。
+适配 Paseo 0.19.1：公开 Client API 零写盘探测，隔离账号 HOME 自动回溯真实目录，按 daemon.tools / 旧 MCP 配置判断 agentToolsEnabled。Paseo-Lead 与外部 Worker 禁用内置子代理与非守护后台任务；可选 AGY-Orchestrator 保留内部 Planner + Hydrogen Executor 执行闭环；主控派单即收尾。v1.4.1 修复双向实时转向：codex 中途补约束显式用 steer，跑偏用 interrupt；antigravity / grok 即时纠偏必须显式传 `activeTurnBehavior: "interrupt"`，不能相信假阳性 Steering 提示，只有不急后续用 queue。Paseo-Lead 本地只读自查限 <5s 且必传 `WaitMsBeforeAsync: 10000`，意外非守护 task-* 须秒级收口或 `manage_task(Action: "kill")`，防止主会话挂起使用户消息排队。Paseo-Lead 派单收尾后可即时响应插话；AGY-Orchestrator 是单长会话闭环，频繁转向多路子 Agent 时优先选 Paseo-Lead，并确认客户端 Settings → Chat → Send behavior 为 Steer。预览直接打开 localhost 实际端口。详见 docs/DESIGN_v2.8.md。
 
 现在有 **13 个角色 Profile**：Paseo-Lead (Neon / Carbon)、可选 AGY-Orchestrator (Neon / Carbon / Argon)、Neon-Worker、Developer、Frontend-Gemini、Validator、Fast-Worker、Planner-GPT、Specialist-Astra、Researcher-Grok。零新增 Provider，全部使用原生 antigravity / codex / grok；升级自动清理 codex-worker / antigravity-worker / grok-worker，回滚完整恢复。Ultra 20x 下 Neon-Worker 承接长文综合与常规非审美实现，Hydrogen 负责高并发探路；GPT 聚焦硬契约和验收。Planner-Gemini 自动退役清理，回滚可恢复；宿主自定义 Profile 保留。L1 单轻量 Worker、主控直验；L2 按领域路由选 Neon-Worker、Frontend-Gemini 或 Developer，Planner-GPT 与 Validator 按需启用；L3 必须先取得用户明示同意，单 Planner-GPT 挑刺。所有思考档位不变，worktree 默认不开。
 
@@ -77,9 +77,9 @@ Workspace 命名修复：Paseo 自动把截断的用户首句写入 title，因�
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v1.4.0 --json
+python3 scripts/upgrade.py --plan --to v1.4.1 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
-python3 scripts/upgrade.py --apply --to v1.4.0
+python3 scripts/upgrade.py --apply --to v1.4.1
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
