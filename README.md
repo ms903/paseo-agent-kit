@@ -51,7 +51,7 @@ python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 
 多路任务按 slot/rev 独立核收，未齐不发半截汇报，齐后一次总交付；取消先查重，Stop 或重启先按槽对账。Codex 增量 steer、跑偏 interrupt；AGY/Grok 即时改向显式 interrupt，非紧急后续 queue。叶子只通过自然完成通知回传。
 
-安装器自动合并宿主及全部合法隔离 kit-home 的 AGY settings.json，保留用户其他字段和自定义规则。默认 request-review 与 Worker accept-edits 不变；日常命令/测试 allow，推送/删除/联网安装 ask，危险命令与明确凭据路径 deny。文件规则不等于 shell 沙箱，用户既有更严格规则继续有效。全目标预检拒绝 symlink 和坏 JSON，目标以 0600 原子写入；原文件备份为私密 `.agy-*.bak`。未被外部修改时回滚逐字节还原原权限；有正常后续编辑时仅撤销本次拥有项。`--repair` 自动补齐新账号，`verify_setup.py` 拦截权限/规则漂移与 strict 冲突。
+安装器自动合并宿主及全部合法隔离 kit-home 的 AGY settings.json，保留用户其他字段和自定义规则。模板同时管理 `toolPermission: "always-proceed"`、`allowNonWorkspaceAccess: true` 与 `permissions.allow/ask/deny`，保留用户显式 `strict` 并在自检拦截。Worker 使用 `accept-edits`，任务契约限定操作范围；细粒度权限启用时，日常命令/测试 allow，推送/删除/联网安装 ask，危险命令与明确凭据路径 deny，用户既有更严格规则继续有效。文件规则不等于 shell 沙箱。全目标预检拒绝 symlink 和坏 JSON，目标以 0600 原子写入；原文件备份为私密 `.agy-*.bak`。未被外部修改时回滚逐字节还原原权限；有正常后续编辑时仅撤销本次拥有项。`--repair` 自动补齐新账号，`verify_setup.py` 拦截权限/规则漂移与 strict 冲突。
 
 详见 [当前设计](docs/DESIGN_v2.9.md)。真机更新前先看脱敏计划；不要输出配置原文、Token 或环境变量。
 

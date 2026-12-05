@@ -1121,7 +1121,8 @@ export function createHostClient(listen, options) {
         from install import agy_settings_plan
         profiles = self.antigravity_profiles()
         template = json.loads((ROOT / "config/agy-permissions.template.json").read_text())
-        self.assertNotIn("toolPermission", template)
+        self.assertEqual(template["toolPermission"], "always-proceed")
+        self.assertIs(template["allowNonWorkspaceAccess"], True)
         for rules in template["permissions"].values():
             for rule in rules:
                 self.assertRegex(rule, r"^(command|read_file|write_file|read_url|execute_url|mcp|unsandboxed)\(.*\)$")
@@ -1148,6 +1149,8 @@ export function createHostClient(listen, options) {
         self.assertNotIn(SECRET, json.dumps(receipt))
         for path in (host, account, self.agy_target(profiles / "p2/kit-home")):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(path.read_text())["toolPermission"], "always-proceed")
+            self.assertIs(json.loads(path.read_text())["allowNonWorkspaceAccess"], True)
             self.assertIn("command(git status)", json.loads(path.read_text())["permissions"]["allow"])
         data = json.loads(host.read_text())
         self.assertEqual(data["permissions"]["allow"][:2], ["command(local-tool)", "command(ls)"])
@@ -1195,7 +1198,10 @@ export function createHostClient(listen, options) {
         path.parent.mkdir(parents=True, exist_ok=True)
         for raw in (b'{broken', b'[]', b'null', b'{"model":NaN}', b'{"permissions":[]}',
                     b'{"permissions":{"allow":false}}', b'{"permissions":{"ask":[7]}}',
-                    b'{"permissions":{"deny":null}}'):
+                    b'{"permissions":{"deny":null}}', b'{"toolPermission":123}',
+                    b'{"toolPermission":true}', b'{"toolPermission":null}',
+                    b'{"allowNonWorkspaceAccess":"true"}', b'{"allowNonWorkspaceAccess":1}',
+                    b'{"allowNonWorkspaceAccess":null}'):
             path.write_bytes(raw)
             before = tree_snapshot(self.root)
             for script, flags in (("install.py", ()), ("install.py", ("--dry-run",)),
@@ -1261,6 +1267,87 @@ export function createHostClient(listen, options) {
         self.run_script("upgrade.py", "--repair")
         self.assertTrue(self.agy_target(new_home).is_file())
         self.assertTrue(self.run_script("verify_setup.py")["ok"])
+
+    def test_agy_strict_preserved_and_verification_blocks(self):
+        path = self.seed_agy({"toolPermission": "strict"})
+        receipt = self.install()
+        self.assertEqual(json.loads(path.read_text())["toolPermission"], "strict")
+        journal = json.loads(Path(receipt["journal"]).read_text())
+        meta = journal["agySettings"][0]["scalars"]["toolPermission"]
+        self.assertEqual(meta, {"present": True, "previous": "strict",
+                                "installed": "strict", "changed": False})
+        result = self.run_script("verify_setup.py", expected=1)
+        self.assertIn("AGY_SETTINGS_STRICT_CONFLICT", result["errors"])
+        self.assertNotIn("AGY_SETTINGS_DRIFT", result["errors"])
+        result = self.install("--verify", expected=1)
+        self.assertEqual(result["error"], "POST_VERIFY_FAILED")
+        self.assertIn("AGY_SETTINGS_STRICT_CONFLICT", result["verification"]["errors"])
+        self.assertEqual(json.loads(path.read_text())["toolPermission"], "strict")
+        current = json.loads(path.read_text())
+        current.update(toolPermission="request-review", model="user edit")
+        write_json(path, current)
+        self.run_script("rollback.py", receipt["journal"])
+        self.assertEqual(json.loads(path.read_text())["toolPermission"], "request-review")
+
+    def test_agy_scalar_drift_reported_once_per_target(self):
+        self.install()
+        path = self.agy_target()
+        good = json.loads(path.read_text())
+        for changes in ({"toolPermission": "request-review"},
+                        {"allowNonWorkspaceAccess": False},
+                        {"toolPermission": "request-review", "allowNonWorkspaceAccess": False}):
+            for rule_drift in (False, True):
+                with self.subTest(changes=changes, rule_drift=rule_drift):
+                    data = copy.deepcopy(good)
+                    data.update(changes)
+                    if rule_drift:
+                        data["permissions"]["allow"].remove("command(git status)")
+                    write_json(path, data)
+                    result = self.run_script("verify_setup.py", expected=1)
+                    target = next(t for t in result["agySettings"] if t["path"] == str(path))
+                    self.assertEqual(target["errors"].count("AGY_SETTINGS_DRIFT"), 1)
+
+    def test_agy_scalar_semantic_rollback_restores_only_owned_values(self):
+        profiles = self.antigravity_profiles()
+        original = {"toolPermission": "request-review", "allowNonWorkspaceAccess": False}
+        host = self.seed_agy(original)
+        account = self.seed_agy(original, profiles / "p1/kit-home")
+        receipt = self.install()
+        journal = json.loads(Path(receipt["journal"]).read_text())
+        for entry in journal["agySettings"][:2]:
+            for key, value in original.items():
+                self.assertEqual(entry["scalars"][key]["previous"], value)
+                self.assertTrue(entry["scalars"][key]["changed"])
+        for path in (host, account):
+            data = json.loads(path.read_text())
+            data["model"] = "postinstall user field"
+            if path == account:
+                data.update(toolPermission="strict", allowNonWorkspaceAccess=False)
+            write_json(path, data)
+        self.run_script("rollback.py", receipt["journal"])
+        self.assertEqual(json.loads(host.read_text()), {**original, "model": "postinstall user field"})
+        self.assertEqual(json.loads(account.read_text()), {
+            "toolPermission": "strict", "allowNonWorkspaceAccess": False,
+            "model": "postinstall user field"})
+
+    def test_agy_legacy_template_and_scalar_summary(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        from install import agy_settings_plan, agy_plan_summary
+        path = self.seed_agy({"toolPermission": "request-review", "allowNonWorkspaceAccess": False})
+        template = json.loads((ROOT / "config/agy-permissions.template.json").read_text())
+        plan = agy_settings_plan(self.paseo_home, self.home, {}, template)
+        summary = agy_plan_summary(plan)[0]
+        self.assertEqual(summary["scalarsUpdated"], ["allowNonWorkspaceAccess", "toolPermission"])
+        self.assertNotIn("request-review", json.dumps(summary))
+        self.assertNotIn("always-proceed", json.dumps(summary))
+        for key in ("toolPermission", "allowNonWorkspaceAccess"):
+            template.pop(key)
+        legacy = agy_settings_plan(self.paseo_home, self.home, {}, template)[0]
+        self.assertEqual(legacy["scalars"], {})
+        self.assertEqual(legacy["data"]["toolPermission"], "request-review")
+        self.assertIs(legacy["data"]["allowNonWorkspaceAccess"], False)
+        self.assertEqual(agy_plan_summary([legacy])[0]["scalarsUpdated"], [])
 
     def test_agy_rollback_preserves_conflicting_replacements(self):
         receipt = self.install()

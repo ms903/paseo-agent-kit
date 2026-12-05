@@ -21,7 +21,7 @@ from rollback import (DEFAULT_PROBE, ROOT, KitError, command_json, private_json,
                       read_json, reload_daemon, rollback_from_journal, snapshot,
                       validated_write)
 
-from rollback import (AGY_BUCKETS, agy_settings_targets, read_agy_settings,
+from rollback import (AGY_BUCKETS, AGY_SCALARS, agy_settings_targets, read_agy_settings,
                       render_agy_rules, private_bytes)
 
 PROVIDER_CLIS = {"antigravity": "agy", "codex": "codex", "grok": "grok"}
@@ -292,6 +292,15 @@ def agy_settings_plan(home, home_dir, managed, template=None):
         current, raw = read_agy_settings(path)
         rules = render_agy_rules(template, home, home_dir, path)
         result = copy.deepcopy(current)
+        scalars = {}
+        for key in AGY_SCALARS:
+            if key not in template:
+                continue
+            if not (key == "toolPermission" and current.get(key) == "strict"):
+                result[key] = template[key]
+            scalars[key] = {"present": key in current, "previous": current.get(key),
+                            "installed": result.get(key),
+                            "changed": key not in current or current.get(key) != result.get(key)}
         permissions = result.setdefault("permissions", {})
         added, removed = {}, {}
         old = previous.get(str(path), {})
@@ -308,7 +317,7 @@ def agy_settings_plan(home, home_dir, managed, template=None):
                      "previousAtimeNs": path.stat().st_atime_ns if raw is not None else None,
                      "previousPermissions": "permissions" in current,
                      "previousBuckets": list(current.get("permissions", {})),
-                     "added": added, "removed": removed, "rules": rules,
+                     "added": added, "removed": removed, "rules": rules, "scalars": scalars,
                      "afterHash": hashlib.sha256(json_bytes(result)).hexdigest(),
                      "data": result, "raw": raw})
     return plan
@@ -320,6 +329,7 @@ def json_bytes(value):
 
 def agy_plan_summary(plan):
     return [{"path": item["path"], "existed": item["existed"],
+             "scalarsUpdated": sorted(k for k, v in item.get("scalars", {}).items() if v.get("changed")),
              "permissionsRepair": item["previousMode"] != 0o600,
              "added": {key: len(value) for key, value in item["added"].items()},
              "removed": {key: len(value) for key, value in item["removed"].items()}}

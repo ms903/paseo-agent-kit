@@ -87,6 +87,7 @@ def private_json(path, value):
             os.unlink(temporary)
 
 
+AGY_SCALARS = ("toolPermission", "allowNonWorkspaceAccess")
 AGY_BUCKETS = ("allow", "ask", "deny")
 
 
@@ -121,6 +122,10 @@ def read_agy_settings(path):
         raw = path.read_bytes()
         data = json.loads(raw, parse_constant=reject_json_constant)
         if not isinstance(data, dict):
+            raise ValueError()
+        if "toolPermission" in data and not isinstance(data["toolPermission"], str):
+            raise ValueError()
+        if "allowNonWorkspaceAccess" in data and not isinstance(data["allowNonWorkspaceAccess"], bool):
             raise ValueError()
         if "permissions" in data:
             permissions = data["permissions"]
@@ -191,6 +196,12 @@ def rollback_agy_settings(items):
                 else:
                     path.unlink()
             else:
+                for key, meta in item.get("scalars", {}).items():
+                    if meta.get("changed") and current.get(key) == meta.get("installed"):
+                        if meta.get("present"):
+                            current[key] = meta["previous"]
+                        else:
+                            current.pop(key, None)
                 permissions = current.get("permissions", {})
                 for key in AGY_BUCKETS:
                     rules = permissions.get(key, [])

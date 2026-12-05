@@ -115,6 +115,12 @@ def verify(args, cli_models=None):
                     if any(not set(value) <= set(data.get("permissions", {}).get(key, []))
                            for key, value in rules.items()):
                         codes.append("AGY_SETTINGS_DRIFT")
+                    if (("toolPermission" in agy_template and data.get("toolPermission") not in
+                         (agy_template["toolPermission"], "strict")) or
+                        ("allowNonWorkspaceAccess" in agy_template and data.get("allowNonWorkspaceAccess")
+                         is not agy_template["allowNonWorkspaceAccess"])):
+                        if "AGY_SETTINGS_DRIFT" not in codes:
+                            codes.append("AGY_SETTINGS_DRIFT")
                     if data.get("toolPermission") == "strict":
                         codes.append("AGY_SETTINGS_STRICT_CONFLICT")
             except KitError as error:
