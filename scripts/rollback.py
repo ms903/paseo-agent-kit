@@ -7,6 +7,7 @@ import json
 import os
 import pwd
 import re
+import stat
 from pathlib import Path
 import subprocess
 import tempfile
@@ -175,6 +176,13 @@ def rollback_agy_settings(items):
                     conflicts.append(str(path))
                 else:
                     item["rolledBack"] = True
+                continue
+            # started records intent; an atomic write may have failed before replacement.
+            if (item["existed"] and Path(item["backup"]).is_file()
+                    and raw == Path(item["backup"]).read_bytes()):
+                if stat.S_IMODE(path.stat().st_mode) != item["previousMode"]:
+                    os.chmod(path, item["previousMode"])
+                item["rolledBack"] = True
                 continue
             if hashlib.sha256(raw).hexdigest() == item["afterHash"]:
                 if item["existed"]:

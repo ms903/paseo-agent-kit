@@ -1081,7 +1081,7 @@ export function createHostClient(listen, options) {
     def test_clean_slate_size_and_protocol_contracts(self):
         template_path = ROOT / "config/agent-profiles.template.json"
         skill_path = ROOT / "skills/paseo-orchestrate/SKILL.md"
-        self.assertLess(template_path.stat().st_size, 15000)
+        self.assertLess(template_path.stat().st_size, 14850)
         self.assertLess(skill_path.stat().st_size, 8000)
         retired = ["v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.3.0", "v1.4.0", "v1.4.1",
                    "0.18.", "0.19.", "#11166", "#11424", "#11430", "#11583", "#11915",
@@ -1102,6 +1102,7 @@ export function createHostClient(listen, options) {
             self.assertLessEqual(len(now["notes"].encode()), 150)
         for text in [skill_path.read_text(), *(p["systemPrompt"] for p in self.templates
                                                if p["id"].startswith("kit_orchestrator_"))]:
+            self.assertIn("所有面向用户回复：禁输出 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语。", text)
             for phrase in ("L0 Direct", "L1 Fast", "L2 Lite", "L3 Heavy", "Fast-Worker",
                            "Frontend-Gemini", "0 create_agent / 0 list_profiles / 0 改名",
                            "slot/rev", "notifyOnFinish", "Stop", "Daemon", "list_agents(cwd)",
@@ -1293,6 +1294,72 @@ export function createHostClient(listen, options) {
         self.assertEqual(path.read_bytes(), original)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
         self.assertEqual(tree_snapshot(profiles), before)
+
+    def test_agy_partial_write_failure_preserves_untouched_original(self):
+        from unittest.mock import patch
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import install as installer
+        import rollback
+
+        profiles = self.paseo_home / "plugin-data/antigravity-accounts/profiles"
+        account_a_home = profiles / "a/kit-home"
+        account_b_home = profiles / "b/kit-home"
+        account_b_home.mkdir(parents=True)
+        host_raw = b'{  "model" : "host",\n "colorScheme" : "dark" }\n\n'
+        account_raw = b'{\n\t"model" : "account-a", "trustedWorkspaces" : []\n}\n'
+        host = self.seed_agy(host_raw, mode=0o640)
+        account_a = self.seed_agy(account_raw, account_a_home, 0o604)
+        account_b_before = tree_snapshot(account_b_home)
+        account_hash = hashlib.sha256(account_raw).hexdigest()
+        args = installer.parser().parse_args([
+            "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
+            "--cwd", str(self.root), "--paseo-bin", str(self.paseo_bin),
+            "--probe-script", str(self.probe_path), "--verify"])
+        original_write = installer.private_json
+
+        # Both an untouched original and a mode-only change must avoid rewriting bytes.
+        for mode_changed in (False, True):
+            with self.subTest(mode_changed=mode_changed):
+                before_stat = account_a.stat()
+                attempted = []
+
+                def fail_before_account_write(path, data):
+                    path = Path(path)
+                    if path in (host, account_a, self.agy_target(account_b_home)):
+                        attempted.append(path)
+                    if path == account_a:
+                        if mode_changed:
+                            path.chmod(0o600)
+                        raise OSError("injected before account-a settings write")
+                    return original_write(path, data)
+
+                def rollback_write(path, data):
+                    self.assertNotEqual(Path(path), account_a, "untouched settings must not be rewritten")
+                    return original_write(path, data)
+
+                with patch.dict(os.environ, self.env, clear=True), \
+                        patch.object(installer, "private_json", side_effect=fail_before_account_write), \
+                        patch.object(rollback, "private_json", side_effect=rollback_write):
+                    receipt = installer.install(args)
+                self.assertEqual(attempted, [host, account_a])
+                self.assertFalse(receipt["ok"])
+                self.assertEqual(receipt["error"], "OSError")
+                self.assertTrue(receipt["rollback"]["ok"])
+                self.assertEqual(host.read_bytes(), host_raw)
+                self.assertEqual(stat.S_IMODE(host.stat().st_mode), 0o640)
+                self.assertEqual(account_a.read_bytes(), account_raw)
+                self.assertEqual(hashlib.sha256(account_a.read_bytes()).hexdigest(), account_hash)
+                after_stat = account_a.stat()
+                self.assertEqual(stat.S_IMODE(after_stat.st_mode), 0o604)
+                self.assertEqual((after_stat.st_ino, after_stat.st_mtime_ns),
+                                 (before_stat.st_ino, before_stat.st_mtime_ns))
+                if not mode_changed:
+                    self.assertEqual(after_stat.st_ctime_ns, before_stat.st_ctime_ns)
+                self.assertEqual(tree_snapshot(account_b_home), account_b_before)
+                self.assertFalse(self.agy_target(account_b_home).exists())
+                for sentinel in (SECRET, PASSWORD, "private-endpoint"):
+                    self.assertNotIn(sentinel, json.dumps(receipt))
 
     def test_agy_cleanup_retains_referenced_private_backups(self):
         receipt = self.install()

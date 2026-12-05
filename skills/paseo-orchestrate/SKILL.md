@@ -76,4 +76,4 @@ Worktree / Workspace 五步收尾：
 4. 共享区仅归档 Agent；专用区先 list_workspaces(includeBackground:true) 查 backing checkout 无共享引用，再 archive_workspace，不传 force:true。
 5. 核 removedDirectory、git worktree list 与持久产物；local 临时目录未自动移除则显式清理，移除 worktree 后再删已合并分支。
 
-对人只给结果、依据与所需决策；未齐不播报内部调度状态。
+对人只给结果、依据与所需决策。所有面向用户回复：禁输出 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语。
