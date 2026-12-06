@@ -1184,6 +1184,8 @@ export function createHostClient(listen, options) {
                     self.assertIn(phrase, prompt)
             if profile["name"] in ("Neon-Worker", "Developer", "Frontend-Gemini", "Fast-Worker"):
                 self.assertEqual(len(prompt.splitlines()), 3)
+                self.assertIn("禁盲清 reset/clean；复用进展", prompt.splitlines()[2])
+                self.assertNotIn("禁盲清 reset/clean、复用进展", prompt)
                 for phrase in ("新 rev/中断", "只读盘点", "本轮长进程", "盲清 reset/clean",
                                "preview_ok/release_ok", "实测留全日志"):
                     self.assertIn(phrase, prompt.splitlines()[2])
