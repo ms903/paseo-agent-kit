@@ -8,7 +8,7 @@
 - **异构互补与成本倾斜**：
   - 主控：`Gemini 4 Neon (xhigh)`（备 `Carbon high`）—— 负责自然沟通、意图理解、方案仲裁、降噪翻译与收尾统筹；
   - 后端硬契约与独立验收主力：`GPT-6.1 Sol`（编码 `high`，规划与验收 `xhigh`，难活可拉 `max`）；
-  - 前端与审美：`Frontend-Gemini`，常规 Neon xhigh，重要视觉 Carbon high；禁止派 GPT 写视觉代码或做审美评判；
+  - 前端与审美：`Frontend-Gemini`，常规 Neon xhigh，首轮母版/复杂冲突 Carbon high；禁止派 GPT 写视觉代码或做审美评判；
   - 极速轻量与试读：`Gemini 4 Hydrogen (high)`；
   - 高杠杆攻坚兜底：`GPT-6.2 Astra (xhigh)`（严格控量）；
   - 实时文献/网络/API 查证：`Grok 4.7 (high)`。
@@ -45,24 +45,24 @@ python3 scripts/verify_setup.py
 python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```
 
-## v1.5.0 升级与修复
+## v1.6.0 升级与修复
 
-四档分流让纯问答走 L0 Direct（零派工、零角色查询、零改名），小范围可逆写入走 L1 Fast（仅一个 Fast-Worker，UI 视觉改用 Frontend-Gemini）；L2 按需协作，L3 先获用户明示同意。13 个角色的模型、模式与安全配置保持不变，角色名片与常驻提示词精简，复杂协议集中在 paseo-orchestrate。首次派工查询一次角色，同会话复用。
+同写域持续打磨采用 resident，复用原 agentId；每轮只传 edit_rev 差量与最新证据。preview_ok 表示局部反馈就绪，可先呈交；用户确认收口并冻结全验达到 release_ok 后才归档。一次性槽仍收证即归档，13 个角色非文案字段不变。
 
-多路任务按 slot/rev 独立核收，未齐不发半截汇报，齐后一次总交付；取消先查重，Stop 或重启先按槽对账。Codex 增量 steer、跑偏 interrupt；AGY/Grok 即时改向显式 interrupt，非紧急后续 queue。叶子只通过自然完成通知回传。
+转向按返工代价而非紧急程度：已自然结束直接续发；Codex 仅在途动作仍有用且能在作废写入前采纳时 steer，作废路径立即 interrupt；AGY/Grok 即时改向显式 interrupt。queue 仅用于零返工纯追加收尾。内循环覆盖靶向单测、训练冒烟、ETL 分区与单页预览，正式交付仍走全量门禁。
 
 安装器自动合并宿主及全部合法隔离 kit-home 的 AGY settings.json，保留用户其他字段和自定义规则。模板同时管理 `toolPermission: "always-proceed"`、`allowNonWorkspaceAccess: true` 与 `permissions.allow/ask/deny`，保留用户显式 `strict` 并在自检拦截。Worker 使用 `accept-edits`，任务契约限定操作范围；细粒度权限启用时，日常命令/测试 allow，推送/删除/联网安装 ask，危险命令与明确凭据路径 deny，用户既有更严格规则继续有效。文件规则不等于 shell 沙箱。全目标预检拒绝 symlink 和坏 JSON，目标以 0600 原子写入；原文件备份为私密 `.agy-*.bak`。未被外部修改时回滚逐字节还原原权限；有正常后续编辑时仅撤销本次拥有项。`--repair` 自动补齐新账号，`verify_setup.py` 拦截权限/规则漂移与 strict 冲突。
 
-详见 [当前设计](docs/DESIGN_v2.9.md)。真机更新前先看脱敏计划；不要输出配置原文、Token 或环境变量。
+详见 [当前设计](docs/DESIGN_v2.10.md)。真机更新前先看脱敏计划；不要输出配置原文、Token 或环境变量。
 
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v1.5.0 --json
+python3 scripts/upgrade.py --plan --to v1.6.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
 python3 scripts/upgrade.py --apply --fetch
 # 指定版本
-python3 scripts/upgrade.py --apply --to v1.5.0
+python3 scripts/upgrade.py --apply --to v1.6.0
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级

@@ -7,7 +7,7 @@ description: 前端/Web/可视化协作：Gemini 负责视觉实现，隔离构�
 
 ## 视觉只派 Gemini
 
-全部 UI/UX、页面、组件、样式、布局、动效、SVG、交互看板、PPT 视觉一律 Frontend-Gemini（Neon xhigh、accept-edits）；重要视觉由主控显式升 Carbon high。L1 也只派这一名 Worker，不因修改小而改派其他角色。Gemini 账号配额耗尽报 BLOCKED，不降级让 GPT 写视觉或裁决审美。
+全部 UI/UX、页面、组件、样式、布局、动效、SVG、交互看板、PPT 视觉一律 Frontend-Gemini（Neon xhigh、accept-edits）；Carbon high 仅限首轮定视觉语言/母版/解多目标版式冲突；日常单页/组件微调由驻留 Frontend-Gemini（Neon xhigh）完成，成批纯定值修改在交接写权后交 Fast-Worker。L1 也只派这一名 Worker，不因修改小而改派其他角色。Gemini 账号配额耗尽报 BLOCKED，不降级让 GPT 写视觉或裁决审美。
 
 后端 API、算法、数据交 Developer。前端纯逻辑 TS/单测/构建按耦合度交 Gemini 或通过清晰接口交 Developer/Validator；视觉决策仍归 Gemini。按需联动 frontend-design、pptx、scientific-visualization。
 
@@ -24,3 +24,11 @@ description: 前端/Web/可视化协作：Gemini 负责视觉实现，隔离构�
 原生 antigravity/codex/grok 复用不提供独立叶子工具隔离。Worker 保持限定 modeId/options，Grok auto_accept:false，Codex multi_agent_v2:false；禁止叶子调用 mcp_paseo_*、paseo CLI、内置子代理。冻结候选放 Validator 可写目录之外；浏览器验收由主控执行。
 
 宿主 daemon.tools/groups 决定工具组。自定义 Provider 的 disabledTools 必须逐个枚举裸工具名，不能用 browser_* 通配符。
+
+## 局部预览与正式交付双轨
+
+每轮只附当前 edit_rev 目标图，对照最多加 1 张标明基准图；旧图与全日志留盘，不回灌历史媒体。
+
+PPT 与重视觉内循环优先 `--slides N`，传 `{slideId, logicalNo, total, section, layoutId}`，生成不含无关重媒体的单页轻包；局部与全量共用目标函数，保留逻辑页码和母版上下文。无源码生成器时用 LibreOffice `impress_pdf_Export` JSON `PageRange` 导出目标页；这只缩小导出范围，不保证跳过整包加载。用单页 `pdftoppm` 与 `pdftotext -bbox` 检查渲染、文字边界和裁切，实看最新图后记 preview_ok；目录/续页等耦合内容扩大至相关页组。
+
+用户确认收口后，release_ok 必须回完整源生成全包，跑满 pptx 结构校验、跨页一致性与动效终验，实际核验动画播放；单页预览不替代成册交付，不修改外部锁定 pptx 技能本身。

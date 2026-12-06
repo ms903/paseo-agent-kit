@@ -1,79 +1,84 @@
 ---
 name: paseo-orchestrate
-description: Paseo 多 Agent 协作：四档分流、领域路由、按槽核收、冻结验收与安全收尾。复杂协作按需读取。
+description: Paseo 多 Agent 协作：四档分流、驻留续作、按返工代价转向与冻结验收。迭代或复杂协作按需读取。
 ---
 
-# 按任务规模选择最短闭环
+# 用最小有效反馈推进，冻结全验后交付
 
-## 1. 四档硬分流
+## 1. 四档分流与领域路由
 
-- **L0 Direct**：已知事实、纯问答、≤2 次只读或单条 <5s 查询，主控直接答；0 create_agent / 0 list_profiles / 0 改名。
-- **L1 Fast**：小范围可逆写入，必派且仅派 1 个 Fast-Worker；涉及 UI 视觉则派 Frontend-Gemini。免黑板、Planner、Worktree、独立 Validator；主控审差异与验证结果。
-- **L2 Lite**：常规多文件功能或重构，先读现有材料消除普通疑问，仅问影响验收的关键歧义；写≤一屏计划，按领域派工。设计分歧或高回归风险时加 Planner-GPT 或独立 Validator。
-- **L3 Heavy**：高风险、难回滚、重大路线分歧或关键实验。先比较 L2/L3 额外步骤与耗时，获用户明示同意才启动；必走 Planner-GPT 挑刺、冻结独立 Validator。
+- **L0 Direct**：已知问答、≤2 次只读或单条 <5s 查询直答；0 create_agent / 0 list_profiles / 0 改名。
+- **L1 Fast**：可逆小改仅派 1 个 Fast-Worker；UI 视觉派 Frontend-Gemini。免黑板/Planner/Worktree/独立 Validator；主控验差异与测试。
+- **L2 Lite**：先自查，留一屏计划与 plan_rev；按领域派工，按需 Planner-GPT/Validator。
+- **L3 Heavy**：高风险、难回滚或重大分歧；比较成本，用户明示同意后建黑板，必走 Planner-GPT 与冻结独立 Validator。黑板含 01-spec.md、03-final-plan.md、04-verify-plan.md、state.json，共用批准 plan_rev。
 
-L2 留紧凑计划与 plan_rev；L3 黑板含 01-spec.md、03-final-plan.md、04-verify-plan.md 与 state.json，验收编号共用批准 plan_rev，变更同步所有依赖。
+主控不代写业务代码，不降既定思考档。Carbon high 仅首轮定视觉语言/母版或解复杂冲突；日常局部迭代复用驻留作者，纯定值替换交 Fast-Worker。视觉禁交 GPT，Gemini 配额耗尽报 BLOCKED。
 
-主控不代写业务代码；不降既定思考档。L2/L3 非目标分支直接大改不可接受；worktree 默认不开，仅并行写、主目录脏、多服务/实验或用户要求隔离时使用。非 L0 首次确立主题设 6–18 字清晰标题，保留长期共享区人工短名。
-
-## 2. 按领域选人，复用会话配置
-
-| 稳定 ID | 角色与职责 |
+| 稳定 ID | 职责 |
 |---|---|
-| kit_fast_worker_hydrogen | Fast-Worker：Hydrogen high，只读探路、局部快改、试读 |
-| kit_worker_neon | Neon-Worker：Neon xhigh，常规非审美实现、长文与中文初稿 |
-| kit_frontend_gemini | Frontend-Gemini：Neon xhigh，全部 UI/UX、SVG/PPT 视觉；重要视觉显式升 Carbon high |
-| kit_developer_sol61 | Developer：Sol high，后端、算法、数据硬契约、复杂修复与测试 |
-| kit_planner_gpt | Planner-GPT：Sol xhigh，只读挑刺≤150行；L2 按需、L3 必走 |
-| kit_validator_sol61 | Validator：Sol xhigh，冻结候选独立实测，不修代码 |
-| kit_specialist_astra | Specialist-Astra：Astra xhigh，极难攻坚或熔断诊断，每题一次 |
-| kit_researcher_grok | Researcher-Grok：Grok high，公开文档、网络/X 只读查证 |
+| kit_fast_worker_hydrogen | Fast-Worker：Hydrogen high，机械快改/探路/试读 |
+| kit_worker_neon | Neon-Worker：Neon xhigh，非审美实现/长文 |
+| kit_frontend_gemini | Frontend-Gemini：Neon xhigh，UI/SVG/PPT 视觉 |
+| kit_developer_sol61 | Developer：Sol high，后端/算法/数据/测试 |
+| kit_planner_gpt | Planner-GPT：Sol xhigh，只读挑刺≤150行 |
+| kit_validator_sol61 | Validator：Sol xhigh，冻结实测，不修代码 |
+| kit_specialist_astra | Specialist-Astra：Astra xhigh，攻坚每题一次 |
+| kit_researcher_grok | Researcher-Grok：Grok high，公开网络/X 查证 |
 
-视觉/审美一律 Gemini，禁交 GPT 实现或裁决；配额耗尽报 BLOCKED，不偷换模型。前端纯逻辑/单测可按接口交 Developer。科研读 pack-research，前端读 pack-frontend，文字遵循 human-output-gate。
+科研读 pack-research，前端读 pack-frontend，文字遵循 human-output-gate。首次派工仅 1 次 list_profiles，重载/缺失才重查。create_agent 无 profile 参数：稳定 ID 映射 provider=`<provider>/<model>`，settings 复制 modeId、thinkingOptionId（缺失省略）、systemPrompt；features 合并 `{...featureValues, ...options}`。Codex plan_mode=false、service_tier=default、multi_agent_v2=false，Planner read-only，Validator workspace-write；Grok auto_accept=false，角色契约内联 initialPrompt。
 
-同会话仅首次派工调 1 次 list_profiles，以稳定 ID + provider 选人；后续复用，重载或配置缺失才重查。create_agent 无 profile 参数，显式映射：provider=`<provider>/<model>`；settings 中复制 modeId、thinkingOptionId（缺失则省略）、systemPrompt；features 合并 `{...featureValues, ...options}`。Codex 保持 plan_mode=false、service_tier=default、multi_agent_v2=false，Planner read-only，Validator workspace-write；Grok auto_accept=false，角色契约必须内联 initialPrompt。
+## 2. 驻留槽与双完成态
 
-## 3. 派单与按槽核收
+任务包给目标、路径、写域/调用者、plan_rev、验证与停止条件；禁漫读全仓。非 L0 确立主题命名，保留人工短名。worktree 按隔离需要开；Codex git add/commit/merge 需 sandbox_permissions="require_escalated"。
 
-任务包写清目标、plan_rev、绝对路径、调用者、不变量、可写范围、验证命令、停止条件、输出预算。禁止从头漫读全仓。临时 workspace 传当前 projectId；需远端基线时显式 refs/remotes/origin/<branch>，核实际分支与 HEAD。Codex worktree 的 git add/commit/merge 需 sandbox_permissions="require_escalated"。
+槽位记 `{lifetime, agentId, plan_rev, edit_rev, gate_state}`，并登记 slot/rev、独立产物与完成条件。同写域持续打磨标 `resident`，只保留一个作者；一次性槽收证即归档。
+- 局部快检通过并检查最新预览记 `preview_ok`，即可呈交用户；保留原 agentId 驻留待续，不冷启重读全仓。
+- 续作只送 edit_rev 差量与最新单份预览/关键报错（命令、退出码、最短上下文、全日志路径）；旧图与全日志留盘。
+- 6–8 轮、窗口 >80% 或旧图/旧报错串台时，写 ≤30 行交接单：有效约束、当前候选、差量、作业、证据与下一快检。释放写权，原子换新 agentId；旧实例无未移交作业才归档。
+- 用户确认收口后冻结全验，达 `release_ok` 才归档；preview_ok 不替代正式交付。
 
-**派单即收尾（Fire-and-End-Turn）**：同一回合发完本批并行 create_agent，启用 notifyOnFinish，不默认 background:true；完成最小落盘即结束，禁止轮询。活跃写者/调研控制 3–5，叶子禁二级派发。
+**派单即收尾**：同一回合发完本批并行 create_agent（notifyOnFinish）即收尾，禁止轮询，活跃作者控制 3–5。按 `(agentId, slot, plan_rev, edit_rev, candidate)` 五元组拒收迟到旧回调，旧结果不得覆盖新版。未齐静默记账，齐后一次总交付；NEED_DECISION/BLOCKED 只停受影响槽。
+Stop 暂停队列或 Daemon 重启先按槽对账再续；create_agent 取消/异常先 list_agents(cwd) 按目录/任务查重认领。
 
-多路并行预登记 `slot/rev`、负责人、预期独立产物和完成条件。通知只唤醒核收，不等于验收通过：
-1. 按 slot/rev 核产物、冻结对象与验证证据；过期、重复或错槽通知不能补齐槽位。
-2. 未收齐且无需决策时静默记账，归档已完成一次性子代理，不发半截汇报；保留待返工执行者及待复测 Validator。
-3. 收齐有效产物才一次性总交付。NEED_DECISION/BLOCKED 只暂停受影响槽，独立工作继续。
-4. Stop 暂停队列（held）或 Daemon 重启后，先按槽对账现存产物与 Agent 状态，再续未完成项，不重做已完成项。
-5. create_agent 取消/异常可能已建实例；先 list_agents(cwd) 按目录、标题、任务查重认领，再决定重派。
+## 3. 按返工代价下行转向
 
-## 4. 下行显式转向，上行单通道
+发前核状态、写权与资源；同计划只升 edit_rev，批准规格变化才升 plan_rev。运行中改当前输入/结构/接口/布局或使动作作废属于耦合变更，不能按“不急”排队。
 
-send_agent_prompt 发前核状态与归档记录，防重开已结束会话：
-- codex 增量约束用 activeTurnBehavior: "steer"，明显跑偏用 activeTurnBehavior: "interrupt"。
-- antigravity / grok 即时改向必须显式 activeTurnBehavior: "interrupt"，携带完整有效约束、plan_rev 与受影响 slot，不能依赖默认行为。
-- 非紧急后续用 activeTurnBehavior: "queue"；禁先 queue 再 steer 赌顺风车递送。
+| 条件 | 动作 |
+|---|---|
+| 原 agentId 已自然结束 | 直接续发原作者，不冷启 |
+| Codex 在途动作仍有用，且下一步能在作废写入前采纳 | activeTurnBehavior: "steer"；发后仅 1 次有界观测，确认仍卡作废旧长命令未采纳，补 1 次 interrupt |
+| 旧路径/长命令已作废；或 antigravity/grok 即时改向 | 立即显式 activeTurnBehavior: "interrupt"；附完整有效约束与新 slot/rev，原作者非破坏盘点复用；禁赌默认 steer 静默退排队 |
+| 前序产出完全有效、零返工纯追加收尾 | activeTurnBehavior: "queue"；禁先 queue 再 steer |
+| 独立写域且资源无冲突 | 另开并行槽；共享总装/GPU/DB 分区不算独立 |
 
-上行叶子严禁调用 paseo CLI 或 mcp_paseo_*，仅自然结束通过 notifyOnFinish 回传，保留宿主静默合并窗口。用户频繁插话优先 Paseo-Lead；AGY-Orchestrator 是内部 Planner + Hydrogen 的单长会话闭环，可自身读写，不与外部主控执行边界混用。客户端 Send behavior 选 Steer。
+Stop/撤权先封住写入发布并中断，不自动续写。有界观测看可用的原回合、工具状态与新版动作；回执或旧命令摘要不证明采纳，也不证明仍运行；未知不轮询、不盲补打断，封住旧版晋级，完成时按新版核收。
 
-防挂起：外部主控与叶子禁内置子代理/工作流/定时工具（invoke_subagent、define_subagent、manage_subagents、send_message、run_workflow、swarm、schedule）。主控本地 run_command 仅 <5s 只读且必传 WaitMsBeforeAsync: 10000；耗时任务派工。意外非守护 task-* 收尾前收口或 manage_task(Action: "kill")。
+**打断善后三铁律**：
+1. 中间物隔离到 `work/<rev>/`；先只读盘点 diff、暂存与归属，禁 `git reset/checkout --/clean/rm *` 盲清，保留用户改动与兼容进展。
+2. interrupt 不保证子进程/远端作业退出；按 processId/jobId 定向核停确属本轮的作废作业，确认停写再写同路径。归属不明不删锁，不能安全取消则到一致点交接。
+3. 按上述五元组核收；旧候选、迟到通知不晋级，验证只重跑失效范围。
 
-## 5. 决策、审批与验收
+叶子严禁 paseo CLI、mcp_paseo_* 与内置子代理（invoke_subagent 等），仅自然结束 notifyOnFinish 回传。主控本地 run_command 仅 <5s 只读且 WaitMsBeforeAsync: 10000；意外非守护 task-* 收口或 manage_task(Action: "kill")。
 
-NEED_DECISION 给事实、可行选项与推荐；未改变批准承诺/预算/权限的由主控拍板，否则交用户。缺前置、环境不通、未授权高危动作、核心假设崩塌报 BLOCKED，附日志与恢复条件。首次 FAIL 返原作者修一次；第二次同根因 FAIL 熔断，按根因改计划或单次 Astra 诊断。基础设施失败单列，不冒充实现失败。
+## 4. 触碰即解耦，目标原生可寻址
 
-list_pending_permissions 面向整个 daemon，必须核 agentId + requestId + 类型 + 实际动作，再精准批准/拒绝，不能只因位于工作区便放行。
+存量大型脚本只抽本次触碰目标，局部/全量入口共用同一函数，不预防性拆碎全仓。新建多目标脚本从首版按共享配置+单元模块组织，支持 `--target/--slides/--only`；500 行是混入多目标的评审信号，不是机械行数门禁。硬门禁：选目标 A 时禁导入/执行无关目标 B 的重数据或重媒体；先解析目标再懒加载依赖。
 
-代码冻结已提交 candidate_sha。持久私密只读 checkout 放 `<source-checkout>/.paseo-runs/<slug>/frozen-checkout-<sha>`，Validator 可写 cwd 放独立 `/tmp/paseo-verify-<task>-<sha>/`；核 HEAD、干净状态、导入路径，比较 base_sha..candidate_sha 与原规格。非代码冻结绝对路径 + SHA-256 + 渲染产物，运维冻结目标/授权/前后状态。完整日志先落盘；通知可截断，归档前转存 evidence/。
+内循环自动快检目标 `<15–30s`，超预算先定位重算依赖，不能删正式门禁换速度：
 
-## 6. 安全交付与归档
+| 场景 | 内循环 preview_ok | 外循环 release_ok |
+|---|---|---|
+| 软件工程 | 靶向单测/调用者检查 | 冻结全仓回归 |
+| DL | 预处理哈希缓存+1–2 step 小批冒烟/重载 | 冻结 split 全训与正式评测 |
+| 数据 ETL | Parquet 分区指纹+含边界样本守恒快检 | 全表对账 |
+| 前端/PPT/文档 | 当前组件/单页/段落局部预览 | 全站/成册全验与交互/动效 |
 
-禁未逐次授权 push、强推、破坏性 reset、删未合并分支或改远端历史；禁提交 .paseo-runs/、日志、密钥。一次性叶子收证后归档；归档前核 backgroundWork.count==0 且无 pendingWork。主控最后逐个清完跨区/开标签子代理。
+## 5. 冻结、审批与安全收尾
 
-Worktree / Workspace 五步收尾：
-1. 唯一产物外置、停写或交接，核远端排队/数组任务全路径。
-2. 基线前移或多分支先在独立集成分支合成并终验。
-3. 获许可更新目标分支，记实际合入 SHA 与分支去向。
-4. 共享区仅归档 Agent；专用区先 list_workspaces(includeBackground:true) 查 backing checkout 无共享引用，再 archive_workspace，不传 force:true。
-5. 核 removedDirectory、git worktree list 与持久产物；local 临时目录未自动移除则显式清理，移除 worktree 后再删已合并分支。
-
-对人只给结果、依据与所需决策。所有面向用户回复：禁输出 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语。
+NEED_DECISION 给事实、选项与推荐；未改变批准承诺/预算/权限由主控拍板，否则交用户。缺前置或环境不通报 BLOCKED 附日志/恢复条件。首次 FAIL 返原作者修，第二次同根因 FAIL 熔断改计划或单次 Astra 诊断；
+list_pending_permissions 覆盖整个 daemon，核 agentId/requestId/类型/实际动作后精准审批。
+代码冻结 candidate_sha，只读候选与 Validator 可写目录隔离；核 HEAD、干净状态、导入路径及差异。非代码冻结路径/候选/证据，运维冻结授权与状态。完整日志落盘，归档前转存 evidence/。
+禁未逐次授权 push/强推/破坏性 reset/删未合并分支，禁提交日志与密钥。归档核 backgroundWork.count==0 且无 pendingWork。
+收尾核产物外置、远端作业路径和共享引用，再归档；分支合入须授权并终验。
+所有面向用户回复：禁输出 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语。

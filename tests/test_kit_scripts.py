@@ -1083,7 +1083,7 @@ export function createHostClient(listen, options) {
         skill_path = ROOT / "skills/paseo-orchestrate/SKILL.md"
         self.assertLess(template_path.stat().st_size, 14850)
         self.assertLess(skill_path.stat().st_size, 8000)
-        retired = ["v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.3.0", "v1.4.0", "v1.4.1",
+        retired = ["v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.3.0", "v1.4.0", "v1.4.1", "v1.5.0",
                    "0.18.", "0.19.", "#11166", "#11424", "#11430", "#11583", "#11915",
                    "steerDeferredPrompt", "deferTurnOnRunningTools", "connection.js", "delivery.js",
                    "antigravity-worker", "codex-worker", "grok-worker", "gemini-4-neon-xhigh",
@@ -1091,6 +1091,7 @@ export function createHostClient(listen, options) {
                    "内置轻量 research 子代理"]
         for path in [template_path, *sorted((ROOT / "skills").glob("*/SKILL.md"))]:
             text = path.read_text()
+            self.assertNotIn("idle", text.replace("所有面向用户回复：禁输出 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语。", ""))
             for word in retired:
                 self.assertNotIn(word, text, str(path))
         old = json.loads(subprocess.check_output(["git", "-C", str(ROOT), "show",
@@ -1113,6 +1114,93 @@ export function createHostClient(listen, options) {
         for p in self.templates:
             if p["id"].startswith("kit_orchestrator_"):
                 self.assertLessEqual(len(p["systemPrompt"].encode()), 3000)
+
+    def test_v160_inner_loop_contracts(self):
+        lock = json.loads((ROOT / "kit.lock.json").read_text())
+        old_lock = json.loads(subprocess.check_output(["git", "-C", str(ROOT), "show",
+            "51725e8b22617930ffe1229cae313125e2ec9e94:kit.lock.json"]))
+        self.assertEqual(lock["kitVersion"], "1.6.0")
+        self.assertEqual(lock["designRevision"], "v2.10")
+        self.assertEqual(lock["packs"], old_lock["packs"])
+        self.assertEqual(sorted(p.name for p in (ROOT / "skills").iterdir()),
+                         ["human-output-gate", "pack-frontend", "pack-research", "paseo-orchestrate"])
+        self.assertFalse((ROOT / "skills/paseo-orchestrate/references").exists())
+        orchestrate = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
+        for phrase in ("resident", "edit_rev", "preview_ok", "release_ok", "触碰即解耦",
+                       "lifetime", "gate_state", "≤30 行", "6–8", ">80%", "processId/jobId",
+                       "(agentId, slot, plan_rev, edit_rev, candidate)", "work/<rev>/",
+                       "1 次有界观测", "零返工", "--target/--slides/--only", "Parquet",
+                       "边界样本守恒", "全表对账", "<15–30s", "选目标 A"):
+            self.assertIn(phrase, orchestrate)
+        for profile in self.templates:
+            if profile["id"].startswith("kit_orchestrator_"):
+                for phrase in ("resident", "edit_rev", "preview_ok", "release_ok",
+                               "1 次有界观测", "写权", "零返工", "迭代或复杂协作"):
+                    self.assertIn(phrase, profile["systemPrompt"])
+            if profile["name"] in ("Neon-Worker", "Developer", "Frontend-Gemini", "Fast-Worker"):
+                for phrase in ("只读盘点", "reset/clean", "preview_ok/release_ok",
+                               "严禁调用 paseo CLI、mcp_paseo_*"):
+                    self.assertIn(phrase, profile["systemPrompt"])
+        frontend = (ROOT / "skills/pack-frontend/SKILL.md").read_text()
+        for phrase in ("Carbon high 仅限首轮", "驻留", "Fast-Worker", "edit_rev", "最多加 1 张",
+                       "--slides N", "{slideId, logicalNo, total, section, layoutId}",
+                       "impress_pdf_Export", "PageRange", "pdftoppm", "pdftotext -bbox",
+                       "preview_ok", "release_ok", "完整源", "结构校验", "动效终验"):
+            self.assertIn(phrase, frontend)
+        research = (ROOT / "skills/pack-research/SKILL.md").read_text()
+        for phrase in ("(数据版本, split, 变换配置)", "1–2 step", "重载快检", "哈希分片缓存",
+                       "recipe + 公共助手 + 配置 + 数据指纹 + quality", "Agg", "多进程",
+                       "OMP_NUM_THREADS=1", "draft/final", "完整采样序列", "严禁先降采样输入再滤波",
+                       "4–6", "独立静态检查条带", "不塞入正式幻灯片图框", "全帧调色板 GIF"):
+            self.assertIn(phrase, research)
+
+    def test_real_v150_to_v160_upgrade_exact_rollback(self):
+        # Export the real old tree, not a version-number-only synthetic baseline.
+        import tarfile
+        import io
+        old_repo = self.root / "real-v150"
+        old_repo.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive",
+                                          "51725e8b22617930ffe1229cae313125e2ec9e94"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
+            tree.extractall(old_repo, filter="data")
+        new_repo = self.root / "real-v160"
+        shutil.copytree(ROOT, new_repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        def git(*args):
+            result = subprocess.run([shutil.which("git"), "-C", str(new_repo), *args],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        git("init", "-b", "fixture")
+        git("add", ".")
+        git("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid",
+            "commit", "-m", "v160 candidate")
+        def run(repo, script, *args):
+            command = [sys.executable, "-B", str(repo / "scripts" / script), *args,
+                       "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
+                       "--cwd", str(self.root), "--paseo-bin", str(self.paseo_bin),
+                       "--probe-script", str(self.probe_path), "--json"]
+            result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+        installed = run(old_repo, "install.py", "--packs", "core", "--verify")
+        self.assertTrue(installed["ok"])
+        before_config = self.config_path.read_bytes()
+        state_path = self.paseo_home / "kit-state.json"
+        before_state = state_path.read_bytes()
+        before_home = tree_snapshot(self.home)
+        before_mode = stat.S_IMODE(self.config_path.stat().st_mode)
+        upgraded = run(new_repo, "upgrade.py", "--apply", "--to", "HEAD", "--no-fetch", "--skip-tests")
+        self.assertEqual(upgraded["installation"]["verification"]["kitState"]["kitVersion"], "1.6.0")
+        self.assertTrue(upgraded["ok"])
+        self.assertNotEqual(self.config_path.read_bytes(), before_config)
+        self.assertEqual(json.loads(state_path.read_text())["repoPath"], str(new_repo))
+        restored = run(new_repo, "upgrade.py", "--rollback")
+        self.assertTrue(restored["ok"])
+        self.assertEqual(self.config_path.read_bytes(), before_config)
+        self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), before_mode)
+        self.assertEqual(state_path.read_bytes(), before_state)
+        self.assertEqual(tree_snapshot(self.home), before_home)
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.5.0")
 
     def test_agy_template_rules_and_real_home_rendering(self):
         import re
