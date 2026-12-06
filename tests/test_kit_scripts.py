@@ -1081,6 +1081,8 @@ export function createHostClient(listen, options) {
     def test_clean_slate_size_and_protocol_contracts(self):
         template_path = ROOT / "config/agent-profiles.template.json"
         skill_path = ROOT / "skills/paseo-orchestrate/SKILL.md"
+        self.assertEqual(template_path.read_bytes(),
+                         (json.dumps(self.templates, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         self.assertLess(template_path.stat().st_size, 14850)
         self.assertLess(skill_path.stat().st_size, 8000)
         retired = ["v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.3.0", "v1.4.0", "v1.4.1", "v1.5.0",
@@ -1153,6 +1155,38 @@ export function createHostClient(listen, options) {
                        "OMP_NUM_THREADS=1", "draft/final", "完整采样序列", "严禁先降采样输入再滤波",
                        "4–6", "独立静态检查条带", "不塞入正式幻灯片图框", "全帧调色板 GIF"):
             self.assertIn(phrase, research)
+
+    def test_v160_r2_safety_and_compatibility_contracts(self):
+        orchestrate = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
+        for phrase in ("外部主控与叶子禁内置子代理/工作流/定时工具",
+                       "invoke_subagent", "define_subagent", "manage_subagents", "send_message",
+                       "run_workflow", "swarm", "schedule", "AGY-Orchestrator",
+                       "内部 Planner + Hydrogen 单长会话闭环", "可自身读写",
+                       "L2/L3 禁在非目标分支直接大改", "临时 workspace 必传当前 projectId",
+                       "refs/remotes/origin/<branch>", "核实际分支与 HEAD",
+                       "高风险、难回滚、重大路线分歧或关键实验",
+                       "保留无参全量、旧参数、原输出路径及数据/页码语义",
+                       "不要求旧调用者预建缓存", "局部/全量共用同一函数"):
+            self.assertIn(phrase, orchestrate)
+        # Lock all five actions and their order, rather than only their heading.
+        steps = [
+            "1. 唯一产物外置、停写或交接，核远端排队/数组任务全路径。",
+            "2. 基线前移或多分支先在独立集成分支合成并终验。",
+            "3. 获许可更新目标分支，记实际合入 SHA 与分支去向。",
+            "4. 共享区仅归档 Agent；专用区先 list_workspaces(includeBackground:true) 查 backing checkout 无共享引用再 archive_workspace，不传 force:true。",
+            "5. 核 removedDirectory、git worktree list 与持久产物；local 临时目录未自动移除则显式清理，移除 worktree 后再删已合并分支。",
+        ]
+        self.assertIn("\n".join(steps), orchestrate)
+        for profile in self.templates:
+            prompt = profile["systemPrompt"]
+            if profile["id"].startswith("kit_orchestrator_"):
+                for phrase in ("主控与叶子禁内置子代理 invoke_subagent 等", "关键实验"):
+                    self.assertIn(phrase, prompt)
+            if profile["name"] in ("Neon-Worker", "Developer", "Frontend-Gemini", "Fast-Worker"):
+                self.assertEqual(len(prompt.splitlines()), 3)
+                for phrase in ("新 rev/中断", "只读盘点", "本轮长进程", "盲清 reset/clean",
+                               "preview_ok/release_ok", "实测留全日志"):
+                    self.assertIn(phrase, prompt.splitlines()[2])
 
     def test_real_v150_to_v160_upgrade_exact_rollback(self):
         # Export the real old tree, not a version-number-only synthetic baseline.
