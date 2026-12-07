@@ -317,8 +317,8 @@ class OrchGateTest(unittest.TestCase):
         self.assertEqual(self.call(*args)['settings']['modeId'], 'auto-review')
         codex['modes'] = []
         self.assertNotIn('modeId', self._with_caps(caps, codex, args)['settings'])
-        codex['models'][0]['thinkingOptions'] = []
-        self._with_caps(caps, codex, args)
+        del codex['models'][0]['thinkingOptions']
+        self.assertEqual(self._with_caps(caps, codex, args)['settings']['thinkingOptionId'], 'high')
         codex.pop('models')
         self._with_caps(caps, codex, args)
         # Known cross-provider target uses its target template's mode, not AGY accept-edits.
@@ -334,6 +334,66 @@ class OrchGateTest(unittest.TestCase):
     def _with_caps(self, path, provider, args):
         path.write_text(json.dumps({'providers':[provider]}))
         return self.call(*args)
+
+    def test_f2_explicit_thinking_catalog(self):
+        caps = self.root / 'caps.json'
+        for profile, provider, model, tier in (
+                ('kit_developer_sol61', 'codex', 'gpt-6.1-sol', 'high'),
+                ('kit_agy_orchestrator_neon', 'antigravity', 'gemini-pro-orchestrator-neon', None)):
+            args = ('materialize', '--profile', profile, '--capabilities', str(caps))
+            for metadata, valid_requests in (
+                    ({'thinkingOptions': []}, (None,)),
+                    ({'thinkingOptions': 'none'}, (None,)),
+                    ({'thinkingOptionIds': []}, (None,)),
+                    ({'thinkingOptionIds': [], 'thinkingOptions': 'high'}, (None,)),
+                    ({'thinkingOptions': 'low, high'}, ('low', 'high')),
+                    ({'thinkingOptions': 'xhigh, ultra'}, ('xhigh', 'ultra')),
+                    ({'thinkingOptionIds': ['high']}, ('high',))):
+                with self.subTest(profile=profile, metadata=metadata):
+                    cap = dict(provider=provider, models=[dict(id=model, **metadata)])
+                    caps.write_text(json.dumps({'providers': [cap]}))
+                    if tier in valid_requests:
+                        settings = self.call(*args)['settings']
+                        if tier is None:
+                            self.assertNotIn('thinkingOptionId', settings)
+                        else:
+                            self.assertEqual(settings['thinkingOptionId'], tier)
+                    else:
+                        self.call(*args, error='UNSUPPORTED_HOST_CAPABILITY')
+
+    def test_f2_provider_health(self):
+        caps = self.root / 'caps.json'
+        args = ('materialize', '--profile', 'kit_developer_sol61', '--capabilities', str(caps))
+        for snapshot in (
+                {'daemonReachable': False},
+                {'daemonReachable': False, 'providers': [{'provider': 'codex'}]},
+                {'error': 'probe failed', 'providers': [{'provider': 'codex'}]},
+                {'providers': [{'provider': 'codex', 'error': 'query failed', 'status': 'ready'}]},
+                {'providers': [{'provider': 'codex', 'status': 'starting'}]}):
+            with self.subTest(snapshot=snapshot):
+                caps.write_text(json.dumps(snapshot))
+                self.call(*args, error='UNSUPPORTED_HOST_CAPABILITY')
+        self._with_caps(caps, dict(provider='codex', status='available'), args)
+
+    def test_f2_model_switch_thinking(self):
+        caps = self.root / 'caps.json'
+        for source, provider, model, tiers, expected in (
+                ('kit_worker_neon', 'antigravity', 'gemini-pro-orchestrator-neon', [], None),
+                ('kit_developer_sol61', 'antigravity', 'gemini-pro-orchestrator-neon', [], None),
+                ('kit_developer_sol61', 'codex', 'gpt-6.2-astra', ['xhigh'], 'xhigh'),
+                ('kit_developer_sol61', 'codex', 'unknown', [], None),
+                ('kit_developer_sol61', 'antigravity', 'unknown', [], None),
+                ('kit_frontend_gemini', 'codex', 'unknown', ['xhigh'], 'xhigh')):
+            with self.subTest(source=source, model=model, provider=provider):
+                args = ('materialize', '--profile', source, '--user-override', '--override-provider',
+                        f'{provider}/{model}', '--capabilities', str(caps))
+                cap = dict(provider=provider, models=[dict(id=model, thinkingOptions=tiers)])
+                settings = self._with_caps(caps, cap, args)['settings']
+                if expected is None:
+                    self.assertNotIn('thinkingOptionId', settings)
+                else:
+                    self.assertEqual(settings['thinkingOptionId'], expected)
+                self.call(*args, '--override-thinking', 'ultra', error='UNSUPPORTED_HOST_CAPABILITY')
 
     def test_edit3_f3_all_notified_milestones_are_deduplicated_per_job(self):
         for milestone, expected in [('first', True), ('second', True), ('first', False)]:

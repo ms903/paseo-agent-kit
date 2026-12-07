@@ -111,6 +111,20 @@ def git(directory, *args):
     return subprocess.check_output(['git', '-C', str(directory), *args], text=True).strip()
 
 
+def declared_thinking_ids(model):
+    """None means the snapshot omitted tier metadata; an empty set means no tiers."""
+    if not isinstance(model, dict):
+        return None
+    for key in ('thinkingOptionIds', 'thinkingOptions'):
+        if key in model:
+            values = model[key]
+            if isinstance(values, str):
+                parts = (part.strip() for part in values.split(','))
+                return {part for part in parts if part and part.lower() != 'none'}
+            return {item['id'] if isinstance(item, dict) else item for item in values}
+    return None
+
+
 def materialize(a):
     templates = read_json(a.templates)
     p = copy.deepcopy(next((p for p in templates if p['id'] == a.profile), None))
@@ -123,10 +137,12 @@ def materialize(a):
             raise GateError('INVALID_PROVIDER_FORMAT')
         provider, model = parts
     crossed_provider = provider != p['provider']
-    thinking = a.override_thinking or p.get('thinkingOptionId')
-    if not a.user_override and (thinking in ('max', 'ultra') or (provider, model) != (p['provider'], p['model'])):
-        raise GateError('UNAPPROVED_TIER_ESCALATION')
+    changed_model = (provider, model) != (p['provider'], p['model'])
     target = next((t for t in templates if t['provider'] == provider and t['model'] == model), {})
+    thinking_profile = target if changed_model and target else p
+    thinking = a.override_thinking or thinking_profile.get('thinkingOptionId')
+    if not a.user_override and (thinking in ('max', 'ultra') or changed_model):
+        raise GateError('UNAPPROVED_TIER_ESCALATION')
     defaults = target if crossed_provider else p
     options = json.loads(a.raw_options) if a.raw_options is not None else defaults.get('options')
     if options is not None and not isinstance(options, dict):
@@ -139,8 +155,11 @@ def materialize(a):
     mode = expected_mode
     if a.capabilities:
         caps = read_json(a.capabilities)
+        if caps.get('daemonReachable') is False or caps.get('error'):
+            raise GateError('UNSUPPORTED_HOST_CAPABILITY')
         cap = next((c for c in caps['providers'] if c['provider'] == provider), None)
-        if cap is None or cap.get('enabled') is False:
+        if (cap is None or cap.get('enabled') is False or cap.get('error')
+                or ('status' in cap and cap['status'] not in ('ready', 'available'))):
             raise GateError('UNSUPPORTED_HOST_CAPABILITY')
         if 'modes' in cap:
             modes = {m['id'] if isinstance(m, dict) else m for m in cap['modes']}
@@ -157,9 +176,13 @@ def materialize(a):
                                (m['id'] if isinstance(m, dict) else m) == model), None)
             if host_model is None:
                 raise GateError('UNSUPPORTED_HOST_CAPABILITY')
-            tiers = host_model.get('thinkingOptions', []) if isinstance(host_model, dict) else []
-            if tiers and thinking not in {t['id'] if isinstance(t, dict) else t for t in tiers}:
-                raise GateError('UNSUPPORTED_HOST_CAPABILITY')
+            tiers = declared_thinking_ids(host_model)
+            if tiers is not None:
+                # An untemplated target with no tiers has no default to inherit.
+                if not tiers and not target and a.override_thinking is None:
+                    thinking = None
+                if thinking not in (tiers or {None}):
+                    raise GateError('UNSUPPORTED_HOST_CAPABILITY')
     elif crossed_provider:
         mode = None
     sandbox = (options or {}).get('sandbox_mode')
