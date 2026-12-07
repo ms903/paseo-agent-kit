@@ -210,8 +210,11 @@ class OrchGateTest(unittest.TestCase):
                 ('codex', [], None),
                 ('codex', [{'id': 'accept-edits'}], 'accept-edits')]:
             caps.write_text(json.dumps({'providers': [{'provider': provider, 'modes': modes}]}))
-            r = self.call(*args, '--capabilities', str(caps))
-            self.assertEqual(r['settings'].get('modeId'), expected)
+            if provider != 'codex':
+                self.call(*args, '--capabilities', str(caps), error='UNSUPPORTED_HOST_CAPABILITY')
+            else:
+                r = self.call(*args, '--capabilities', str(caps))
+                self.assertEqual(r['settings'].get('modeId'), expected)
         # Known target models inherit target options, not AGY-specific settings.
         r = self.call('materialize', '--profile', 'kit_frontend_gemini', '--user-override',
                       '--override-provider', 'codex/gpt-6.1-sol')
@@ -232,6 +235,130 @@ class OrchGateTest(unittest.TestCase):
         self.assertTrue(capsule.is_file())
         for field in ('plan_rev', '在途作业', '唯一写域', '待核实', '原始日志'):
             self.assertIn(field, capsule.read_text())
+
+    def test_edit3_f1_linked_receipts_cannot_forge_pass(self):
+        c = self.freeze()
+        forged = self.root / 'forged.jsonl'
+        forged.write_text(json.dumps(dict(plan_rev='r1', candidate=c, role='validator',
+            producer_id='attacker', verdict='PASS', scope='code', receipt_id='forged',
+            evidence=None, is_diagnosis=False, superseded=False)) + '\n')
+        (self.ledger / 'receipts.jsonl').symlink_to(forged)
+        before = forged.read_bytes()
+        self.call('status', error='UNSAFE_LEDGER_PATH')
+        self.assertEqual(forged.read_bytes(), before)
+        self.assertFalse((self.ledger / 'state.json').exists())
+
+    def test_edit3_f1_all_ledger_file_links_rejected_before_lock(self):
+        original = self.ledger
+        for name in ('receipts.jsonl', 'frozen_candidates.jsonl', 'state.json',
+                     'monitor_last_state.json', 'heartbeat.log', '.orch.lock'):
+            for dangling in (False, True):
+                with self.subTest(name=name, dangling=dangling):
+                    self.ledger = self.root / (name + str(dangling))
+                    self.ledger.mkdir()
+                    target = self.root / ('target-' + name + str(dangling))
+                    if not dangling:
+                        target.write_text('unchanged')
+                    (self.ledger / name).symlink_to(target)
+                    self.call('status', error='UNSAFE_LEDGER_PATH')
+                    self.call('monitor-check', '--job-id', 'job', '--state', 'running', error='UNSAFE_LEDGER_PATH')
+                    self.assertEqual({p.name for p in self.ledger.iterdir()}, {name})
+                    self.assertEqual(target.exists(), not dangling)
+                    if not dangling:
+                        self.assertEqual(target.read_text(), 'unchanged')
+        self.ledger = original
+
+    def test_edit3_f1_directory_links_rejected_without_target_writes(self):
+        target = self.root / 'external'
+        target.mkdir()
+        alias = self.root / 'alias'
+        alias.symlink_to(target, target_is_directory=True)
+        for path in (alias, alias / 'nested', alias / '..' / 'unused'):
+            self.ledger = path
+            self.call('status', error='UNSAFE_LEDGER_PATH')
+            self.call('monitor-check', '--job-id', 'job', '--state', 'running', error='UNSAFE_LEDGER_PATH')
+            self.assertEqual(list(target.iterdir()), [])
+        dangling = self.root / 'dangling'
+        missing = self.root / 'not-created'
+        dangling.symlink_to(missing, target_is_directory=True)
+        self.ledger = dangling / 'nested'
+        self.call('status', error='UNSAFE_LEDGER_PATH')
+        self.assertFalse(missing.exists())
+
+    def test_edit3_f1_regular_ledger_files_are_private(self):
+        self.freeze()
+        self.call('status')
+        state = self.ledger / 'state.json'
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+        state.chmod(0o777)
+        self.call('status')
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+        self.call('monitor-check', '--job-id', 'job', '--state', 'running')
+        for path in self.ledger.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600, str(path))
+
+    def test_edit3_f2_host_capabilities_are_enforced(self):
+        caps = self.root / 'restricted.json'
+        codex = dict(provider='codex', enabled=True, status='ready',
+                     modes=[{'id':'auto-review'}],
+                     models=[{'id':'gpt-6.1-sol', 'thinkingOptions':[{'id':'high'}]}])
+        args = ('materialize', '--profile', 'kit_developer_sol61', '--capabilities', str(caps))
+        import copy
+        for change in ({'modes':[{'id':'full-access'}]}, {'enabled':False},
+                       {'models':[]}, {'models':[{'id':'other'}]},
+                       {'models':[{'id':'gpt-6.1-sol', 'thinkingOptions':[{'id':'low'}]}]}):
+            cap = copy.deepcopy(codex)
+            cap.update(change)
+            caps.write_text(json.dumps({'providers':[cap]}))
+            self.call(*args, error='UNSUPPORTED_HOST_CAPABILITY')
+        caps.write_text('{"providers":[]}')
+        self.call(*args, error='UNSUPPORTED_HOST_CAPABILITY')
+        caps.write_text(json.dumps({'providers':[codex]}))
+        self.assertEqual(self.call(*args)['settings']['modeId'], 'auto-review')
+        codex['modes'] = []
+        self.assertNotIn('modeId', self._with_caps(caps, codex, args)['settings'])
+        codex['models'][0]['thinkingOptions'] = []
+        self._with_caps(caps, codex, args)
+        codex.pop('models')
+        self._with_caps(caps, codex, args)
+        # Known cross-provider target uses its target template's mode, not AGY accept-edits.
+        codex['modes'] = [{'id':'auto-review'}]
+        caps.write_text(json.dumps({'providers':[codex]}))
+        cross = ('materialize', '--profile', 'kit_frontend_gemini', '--user-override',
+                 '--override-provider', 'codex/gpt-6.1-sol', '--capabilities', str(caps))
+        self.assertEqual(self.call(*cross)['settings']['modeId'], 'auto-review')
+        codex['modes'] = [{'id':'accept-edits'}]
+        caps.write_text(json.dumps({'providers':[codex]}))
+        self.call(*cross, error='UNSUPPORTED_HOST_CAPABILITY')
+
+    def _with_caps(self, path, provider, args):
+        path.write_text(json.dumps({'providers':[provider]}))
+        return self.call(*args)
+
+    def test_edit3_f3_all_notified_milestones_are_deduplicated_per_job(self):
+        for milestone, expected in [('first', True), ('second', True), ('first', False)]:
+            r = self.call('monitor-check', '--job-id', 'job', '--state', 'running', '--milestone', milestone)
+            self.assertEqual(r['shouldWakeLead'], expected)
+            self.assertEqual('eventId' in r, expected)
+        self.assertEqual(len((self.ledger / 'heartbeat.log').read_text().splitlines()), 3)
+        state = json.loads((self.ledger / 'monitor_last_state.json').read_text())
+        self.assertEqual(set(state['job']['notifiedMilestones']), {'first', 'second'})
+        self.assertTrue(self.call('monitor-check', '--job-id', 'other', '--state', 'running', '--milestone', 'first')['shouldWakeLead'])
+        for terminal in ('failed', 'unknown', 'completed'):
+            self.assertTrue(self.call('monitor-check', '--job-id', 'job', '--state', terminal)['shouldWakeLead'])
+            self.assertFalse(self.call('monitor-check', '--job-id', 'job', '--state', terminal)['shouldWakeLead'])
+            self.call('monitor-check', '--job-id', 'job', '--state', 'running')
+            self.assertFalse(self.call('monitor-check', '--job-id', 'job', '--state', terminal, '--milestone', 'first')['shouldWakeLead'])
+        self.assertTrue(self.call('monitor-check', '--job-id', 'job', '--state', 'running', '--milestone', 'third')['shouldWakeLead'])
+
+    def test_edit3_f3_existing_monitor_last_notification_is_preserved(self):
+        self.ledger.mkdir()
+        event = dict(jobId='job', state='failed', milestone='first')
+        (self.ledger / 'monitor_last_state.json').write_text(json.dumps({'job': dict(
+            state='failed', milestone='first', notified=json.dumps(event, sort_keys=True))}))
+        self.assertFalse(self.call('monitor-check', '--job-id', 'job', '--state', 'failed')['shouldWakeLead'])
+        self.assertFalse(self.call('monitor-check', '--job-id', 'job', '--state', 'running', '--milestone', 'first')['shouldWakeLead'])
+        self.assertTrue(self.call('monitor-check', '--job-id', 'job', '--state', 'running', '--milestone', 'second')['shouldWakeLead'])
 
     def test_vm5_skill_references_and_retired_providers(self):
         for p in (ROOT / 'skills').rglob('*.md'):

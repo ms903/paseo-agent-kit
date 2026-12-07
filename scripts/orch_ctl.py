@@ -2,6 +2,7 @@
 """Deterministic local orchestration gates; CLI and importable execute(Namespace)."""
 import argparse
 import copy
+import errno
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -26,20 +27,55 @@ def read_json(path):
     return json.loads(Path(path).read_text())
 
 
+LEDGER_FILES = ('receipts.jsonl', 'frozen_candidates.jsonl', 'state.json',
+                'monitor_last_state.json', 'heartbeat.log', '.orch.lock')
+
+
+def safe_ledger_path(path):
+    # Check lexical ancestors before any mkdir/open; resolving first would hide
+    # a supplied directory link (including a link followed by "..").
+    path = Path(path).absolute()
+    for component in (*reversed(path.parents), path):
+        if component.is_symlink():
+            raise GateError('UNSAFE_LEDGER_PATH')
+    return path
+
+
+def ledger_fd(path, flags):
+    path = safe_ledger_path(path)
+    try:
+        return os.open(path, flags | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise GateError('UNSAFE_LEDGER_PATH') from exc
+        raise
+
+
+def ledger_text(path):
+    with os.fdopen(ledger_fd(path, os.O_RDONLY)) as stream:
+        return stream.read()
+
+
 def rows(path):
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+    safe_ledger_path(path)
+    try:
+        text = ledger_text(path)
+    except FileNotFoundError:
+        return []
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def secure_write(path, value):
-    if path.is_symlink():
-        raise GateError('UNSAFE_LEDGER_PATH')
+    path = safe_ledger_path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, 'w') as out:
+            os.fchmod(out.fileno(), 0o600)
             json.dump(value, out, ensure_ascii=False)
             out.write('\n')
             out.flush()
             os.fsync(out.fileno())
+        safe_ledger_path(path)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -47,7 +83,7 @@ def secure_write(path, value):
 
 
 def append(path, value):
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = ledger_fd(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
     with os.fdopen(fd, 'a') as out:
         os.fchmod(out.fileno(), 0o600)
         out.write(json.dumps(value, ensure_ascii=False) + '\n')
@@ -57,8 +93,13 @@ def append(path, value):
 
 @contextmanager
 def locked(directory):
+    safe_ledger_path(directory)
+    # Reject every known ledger link before even creating the lock. A command
+    # must not silently ignore a poisoned file just because it won't read it.
+    for name in LEDGER_FILES:
+        safe_ledger_path(directory / name)
     directory.mkdir(parents=True, exist_ok=True)
-    fd = os.open(directory / '.orch.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = ledger_fd(directory / '.orch.lock', os.O_CREAT | os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -92,17 +133,35 @@ def materialize(a):
         raise GateError('INVALID_OPTIONS')
     if provider == 'codex' and options is not None and 'multi_agent_v2' in options:
         raise GateError('CODEX_OPTIONS_FLATTENED')
-    mode = p.get('modeId')
-    cap = {}
+    # A known target template owns its mode; an unknown cross-provider model
+    # may only retain the source mode when the supplied host supports it.
+    expected_mode = defaults.get('modeId')
+    mode = expected_mode
     if a.capabilities:
         caps = read_json(a.capabilities)
-        cap = next((c for c in caps['providers'] if c['provider'] == provider), {})
-        if cap.get('modes') == []:
+        cap = next((c for c in caps['providers'] if c['provider'] == provider), None)
+        if cap is None or cap.get('enabled') is False:
+            raise GateError('UNSUPPORTED_HOST_CAPABILITY')
+        if 'modes' in cap:
+            modes = {m['id'] if isinstance(m, dict) else m for m in cap['modes']}
+            if not modes:
+                mode = None
+            elif expected_mode and expected_mode not in modes:
+                raise GateError('UNSUPPORTED_HOST_CAPABILITY')
+            elif crossed_provider and not target:
+                mode = p.get('modeId') if p.get('modeId') in modes else None
+        elif crossed_provider:
             mode = None
-    if crossed_provider:
-        valid_modes = {m['id'] if isinstance(m, dict) else m for m in cap.get('modes', [])}
-        if mode not in valid_modes:
-            mode = None
+        if 'models' in cap:
+            host_model = next((m for m in cap['models'] if
+                               (m['id'] if isinstance(m, dict) else m) == model), None)
+            if host_model is None:
+                raise GateError('UNSUPPORTED_HOST_CAPABILITY')
+            tiers = host_model.get('thinkingOptions', []) if isinstance(host_model, dict) else []
+            if tiers and thinking not in {t['id'] if isinstance(t, dict) else t for t in tiers}:
+                raise GateError('UNSUPPORTED_HOST_CAPABILITY')
+    elif crossed_provider:
+        mode = None
     sandbox = (options or {}).get('sandbox_mode')
     if a.task_access == 'readonly' and (mode == 'full-access' or sandbox == 'danger-full-access' or
                                           (sandbox != 'read-only' and not a.isolated_workdir)):
@@ -135,15 +194,28 @@ def execute(a):
     with locked(d):
         if a.command == 'monitor-check':
             last_path = d / 'monitor_last_state.json'
-            all_jobs = read_json(last_path) if last_path.exists() else {}
+            all_jobs = json.loads(ledger_text(last_path)) if last_path.exists() else {}
             last = all_jobs.get(a.job_id, {})
             event = dict(jobId=a.job_id, state=a.state, milestone=a.milestone)
-            fingerprint = json.dumps(event, sort_keys=True)
-            wake = (a.state in ('failed', 'unknown', 'completed') or
-                    bool(a.milestone and a.milestone != last.get('milestone'))) and fingerprint != last.get('notified')
+            milestones = set(last.get('notifiedMilestones', []))
+            # Retain the last milestone when opening an older-format ledger.
+            if last.get('milestone') and last.get('notified'):
+                milestones.add(last['milestone'])
+            states = set(last.get('notifiedStates', []))
+            if last.get('notified'):
+                prior = json.loads(last['notified'])
+                if prior.get('state') in ('failed', 'unknown', 'completed'):
+                    states.add(prior['state'])
+            new_milestone = bool(a.milestone and a.milestone not in milestones)
+            new_state = a.state in ('failed', 'unknown', 'completed') and a.state not in states
+            wake = new_milestone or new_state
             append(d / 'heartbeat.log', dict(timestamp=datetime.now(timezone.utc).isoformat(), **event, summary=a.summary))
+            if new_milestone:
+                milestones.add(a.milestone)
+            if new_state:
+                states.add(a.state)
             all_jobs[a.job_id] = dict(state=a.state, milestone=a.milestone or last.get('milestone'),
-                                       notified=fingerprint if wake else last.get('notified'))
+                                       notifiedMilestones=sorted(milestones), notifiedStates=sorted(states))
             secure_write(last_path, all_jobs)
             return dict(ok=True, shouldWakeLead=wake, event=event if wake else None,
                         **({'eventId': uuid.uuid4().hex} if wake else {}))
