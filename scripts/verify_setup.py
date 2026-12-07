@@ -72,7 +72,7 @@ def profile_security_errors(profile, template):
         if profile["id"] in ("kit_planner_gpt", "kit_validator_sol61"):
             if options.get("sandbox_mode") != template["options"]["sandbox_mode"]:
                 reasons.append("sandbox_mode_mismatch")
-    if profile["id"] in ("kit_worker_neon", "kit_frontend_gemini", "kit_fast_worker_hydrogen") and profile.get("modeId") == "full-access":
+    if profile["id"] in ("kit_worker_neon", "kit_frontend_carbon", "kit_frontend_gemini", "kit_fast_worker_hydrogen") and profile.get("modeId") == "full-access":
         reasons.append("full_access_mode")
     return ["PROFILE_SECURITY_DRIFT:" + profile["id"] + ":" + reason for reason in reasons]
 

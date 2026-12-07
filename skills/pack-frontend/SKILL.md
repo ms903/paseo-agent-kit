@@ -7,7 +7,7 @@ description: 前端/Web/可视化协作：Gemini 负责视觉实现，隔离构�
 
 ## 视觉只派 Gemini
 
-全部 UI/UX、页面、组件、样式、布局、动效、SVG、交互看板、PPT 视觉一律 Frontend-Gemini（Neon xhigh、accept-edits）；Carbon high 仅限首轮定视觉语言/母版/解多目标版式冲突；日常单页/组件微调由驻留 Frontend-Gemini（Neon xhigh）完成，成批纯定值修改在交接写权后交 Fast-Worker。L1 也只派这一名 Worker，不因修改小而改派其他角色。Gemini 账号配额耗尽报 BLOCKED，不降级让 GPT 写视觉或裁决审美。
+全部 UI/UX、页面、组件、样式、布局、动效、SVG、交互看板、PPT 视觉一律 Frontend-Gemini（Neon xhigh、accept-edits）；Frontend-Carbon（Carbon high）仅限首轮定视觉语言/母版/解多目标版式冲突；日常单页/组件微调由驻留 Frontend-Gemini（Neon xhigh）完成，成批纯定值修改在交接写权后交 Fast-Worker。L1 也只派这一名 Worker，不因修改小而改派其他角色。Gemini 账号配额耗尽报 BLOCKED，不降级让 GPT 写视觉或裁决审美。
 
 后端 API、算法、数据交 Developer。前端纯逻辑 TS/单测/构建按耦合度交 Gemini 或通过清晰接口交 Developer/Validator；视觉决策仍归 Gemini。按需联动 frontend-design、pptx、scientific-visualization。
 
@@ -32,3 +32,5 @@ description: 前端/Web/可视化协作：Gemini 负责视觉实现，隔离构�
 PPT 与重视觉内循环优先 `--slides N`，传 `{slideId, logicalNo, total, section, layoutId}`，生成不含无关重媒体的单页轻包；局部与全量共用目标函数，保留逻辑页码和母版上下文。无源码生成器时用 LibreOffice `impress_pdf_Export` JSON `PageRange` 导出目标页；这只缩小导出范围，不保证跳过整包加载。用单页 `pdftoppm` 与 `pdftotext -bbox` 检查渲染、文字边界和裁切，实看最新图后记 preview_ok；目录/续页等耦合内容扩大至相关页组。
 
 用户确认收口后，release_ok 必须回完整源生成全包，跑满 pptx 结构校验、跨页一致性与动效终验，实际核验动画播放；单页预览不替代成册交付，不修改外部锁定 pptx 技能本身。
+
+任务包只给目标与约束，禁止预计算像素坐标或待抄实现。预计 >2 min 采用 Submit-and-Yield，报 SUBMITTED 并记录作业与日志。workspace_script 管理常驻服务；monitor-check 确定性过滤常态观测，只有异常或里程碑唤醒。

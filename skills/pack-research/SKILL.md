@@ -32,8 +32,8 @@ description: Pack A 领域扩展包：AI 科研、深度学习模型训练、消
 ## 4. 长周期训练与 HPC 作业（`cityu-hpc` / `eehpc`）巡检
 
 - 获授权提交作业后，在持久黑板登记：**集群名 + `job_id` + 作业目录/脚本/输入/日志/输出全路径 + `heartbeat_id`**。
-- 监控主控留在持久工作区，调用 `create_heartbeat` 时必设 `maxRuns` 与 `expiresIn`（推荐 20–30 分钟粒度，避开主控忙碌回合失败）。
-- **终态判定**：`squeue` 查不到后必须查 `sacct`（`State` / `ExitCode`）并核对预期产物落盘；暂查不到记“待核实”。Heartbeat 到期时，对**排队中、运行中与状态未知**的全部未终结作业一律交接或请示续监。
+- >2 min 作业采用 Submit-and-Yield，核 job_id 与日志后报 SUBMITTED。常驻服务由 paseo.json workspace_script 管理；确定性采样器调用 monitor-check，常态只写日志，异常或新里程碑才去重唤醒。
+- **终态判定**：`squeue` 查不到后必须查 `sacct`（`State` / `ExitCode`）并核对预期产物落盘；暂查不到记“待核实”。监控到期时，对**排队中、运行中与状态未知**的全部未终结作业一律交接或请示续监。
 - 归档 worktree 前须确认包括**排队中作业与数组任务**在内的全部路径不依赖该 worktree；归档 Paseo 会话**不会**取消远端 Slurm 作业（取消须显式 `scancel`）。
 
 ## 5. 内循环只重算受影响输入
@@ -43,3 +43,5 @@ description: Pack A 领域扩展包：AI 科研、深度学习模型训练、消
 多图脚本按单图细粒度输入键 `(recipe + 公共助手 + 配置 + 数据指纹 + quality)` 缓存，无关图修改不连坐失效；全量首建用 Agg + 多进程并锁 `OMP_NUM_THREADS=1`，选择单图不得导入无关重数据。
 
 科学动图分 draft/final：必须在完整采样序列上完成滤波与数值计算，严禁先降采样输入再滤波。draft 仅从计算结果抽 4–6 个关键帧拼独立静态检查条带，不塞入正式幻灯片图框；final 才编码全帧调色板 GIF，并核验帧数、时序与实际播放。
+
+未封版指标记 provisional_metrics_ok；正式结论仍须冻结实验与独立验收。

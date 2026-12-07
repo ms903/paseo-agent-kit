@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Deterministic local orchestration gates; CLI and importable execute(Namespace)."""
+import argparse
+import copy
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class GateError(Exception):
+    def __init__(self, code, **details):
+        self.result = dict(ok=False, error=code, **details)
+        super().__init__(code)
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text())
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+
+def secure_write(path, value):
+    if path.is_symlink():
+        raise GateError('UNSAFE_LEDGER_PATH')
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as out:
+            json.dump(value, out, ensure_ascii=False)
+            out.write('\n')
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def append(path, value):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'a') as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write(json.dumps(value, ensure_ascii=False) + '\n')
+        out.flush()
+        os.fsync(out.fileno())
+
+
+@contextmanager
+def locked(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    fd = os.open(directory / '.orch.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def git(directory, *args):
+    return subprocess.check_output(['git', '-C', str(directory), *args], text=True).strip()
+
+
+def materialize(a):
+    p = copy.deepcopy(next((p for p in read_json(a.templates) if p['id'] == a.profile), None))
+    if p is None:
+        raise GateError('PROFILE_NOT_FOUND')
+    provider, model = p['provider'], p['model']
+    if a.override_provider:
+        provider, model = a.override_provider.split('/', 1)
+    thinking = a.override_thinking or p.get('thinkingOptionId')
+    if not a.user_override and (thinking in ('max', 'ultra') or (provider, model) != (p['provider'], p['model'])):
+        raise GateError('UNAPPROVED_TIER_ESCALATION')
+    options = json.loads(a.raw_options) if a.raw_options is not None else p.get('options')
+    if options is not None and not isinstance(options, dict):
+        raise GateError('INVALID_OPTIONS')
+    if provider == 'codex' and options is not None and 'multi_agent_v2' in options:
+        raise GateError('CODEX_OPTIONS_FLATTENED')
+    mode = p.get('modeId')
+    if a.capabilities:
+        caps = read_json(a.capabilities)
+        cap = next((c for c in caps['providers'] if c['provider'] == provider), {})
+        if cap.get('modes') == []:
+            mode = None
+    sandbox = (options or {}).get('sandbox_mode')
+    if a.task_access == 'readonly' and (mode == 'full-access' or sandbox == 'danger-full-access' or
+                                          (sandbox != 'read-only' and not a.isolated_workdir)):
+        raise GateError('READONLY_FULL_ACCESS_FORBIDDEN')
+    settings = {k: v for k, v in [('modeId', mode), ('thinkingOptionId', thinking),
+                                  ('systemPrompt', p.get('systemPrompt'))] if v}
+    if options is not None:
+        settings['features'] = copy.deepcopy(options)
+    result = dict(provider=f'{provider}/{model}', notifyOnFinish=True, settings=settings)
+    if a.user_override:
+        result['contractParity'] = dict(inheritLanguage=True, inheritSafetySandbox=True, inheritVerificationGates=True)
+    return result
+
+
+def execute(a):
+    if a.command == 'materialize':
+        return materialize(a)
+    d = Path(a.ledger)
+    with locked(d):
+        if a.command == 'monitor-check':
+            last_path = d / 'monitor_last_state.json'
+            all_jobs = read_json(last_path) if last_path.exists() else {}
+            last = all_jobs.get(a.job_id, {})
+            event = dict(jobId=a.job_id, state=a.state, milestone=a.milestone)
+            fingerprint = json.dumps(event, sort_keys=True)
+            wake = (a.state in ('failed', 'unknown', 'completed') or
+                    bool(a.milestone and a.milestone != last.get('milestone'))) and fingerprint != last.get('notified')
+            append(d / 'heartbeat.log', dict(timestamp=datetime.now(timezone.utc).isoformat(), **event, summary=a.summary))
+            all_jobs[a.job_id] = dict(state=a.state, milestone=a.milestone or last.get('milestone'),
+                                       notified=fingerprint if wake else last.get('notified'))
+            secure_write(last_path, all_jobs)
+            return dict(ok=True, shouldWakeLead=wake, event=event if wake else None,
+                        **({'eventId': uuid.uuid4().hex} if wake else {}))
+        frozen = [r for r in rows(d / 'frozen_candidates.jsonl') if r['plan_rev'] == a.plan_rev]
+        latest = frozen[-1] if frozen else None
+        receipts = [r for r in rows(d / 'receipts.jsonl') if r['plan_rev'] == a.plan_rev]
+        if a.command == 'freeze':
+            if a.checkout:
+                if git(a.checkout, 'status', '--porcelain', '-uall'):
+                    raise GateError('DIRTY_CHECKOUT_REFUSED')
+                record = dict(candidate_sha=git(a.checkout, 'rev-parse', 'HEAD'), checkout=str(Path(a.checkout).resolve()))
+                candidate = record['candidate_sha']
+            else:
+                artifacts = {str(Path(p).resolve()): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in a.artifact}
+                candidate = next(iter(artifacts.values())) if len(artifacts) == 1 else hashlib.sha256(json.dumps(artifacts, sort_keys=True).encode()).hexdigest()
+                record = dict(artifacts=artifacts)
+            record.update(plan_rev=a.plan_rev, candidate=candidate, matrix=read_json(a.matrix) if a.matrix and a.matrix.endswith('.json') else (Path(a.matrix).read_text() if a.matrix else None))
+            append(d / 'frozen_candidates.jsonl', record)
+            return dict(ok=True, **record)
+        if a.command == 'record-verdict':
+            existing = next((r for r in rows(d / 'receipts.jsonl') if r['receipt_id'] == a.receipt_id), None)
+            if existing:
+                if existing['superseded']:
+                    raise GateError('STALE_CANDIDATE_RECEIPT', receipt=existing)
+                return dict(ok=True, receipt=existing)
+            if a.verdict == 'PASS' and a.role not in ('validator', 'ci'):
+                raise GateError('AUTHOR_CANNOT_SELF_CERTIFY')
+            stale = latest is None or a.candidate != latest['candidate']
+            r = dict(plan_rev=a.plan_rev, candidate=a.candidate, role=a.role, producer_id=a.producer_id,
+                     verdict=a.verdict, scope=a.scope, receipt_id=a.receipt_id, evidence=a.evidence,
+                     is_diagnosis=a.is_diagnosis, superseded=stale)
+            if stale:
+                append(d / 'receipts.jsonl', r)
+                raise GateError('STALE_CANDIDATE_RECEIPT', receipt=r)
+            scope_rows = [r for r in receipts if r['scope'] == a.scope and not r['superseded']]
+            failures = sum(r['verdict'] == 'FAIL' for r in scope_rows)
+            if failures >= 3:
+                raise GateError('LOCKED_REPLAN_REQUIRED')
+            if (a.is_diagnosis and any(r['is_diagnosis'] for r in scope_rows)) or (failures >= 2 and not a.is_diagnosis):
+                raise GateError('ORDINARY_REPAIR_EXHAUSTED')
+            append(d / 'receipts.jsonl', r)
+            return dict(ok=True, receipt=r)
+        candidate = a.candidate or (latest['candidate'] if latest else None)
+        active = [r for r in receipts if r['candidate'] == candidate and not r['superseded']]
+        gate = 'pending'
+        counts = {}
+        for r in receipts:
+            if not r['superseded'] and r['verdict'] == 'FAIL':
+                counts[r['scope']] = counts.get(r['scope'], 0) + 1
+        maximum = max(counts.values(), default=0)
+        if active:
+            by_scope = {}
+            for r in active:
+                previous = by_scope.get(r['scope'])
+                # Author progress cannot erase an independent failure or pass.
+                if previous and previous['role'] in ('validator', 'ci') and r['role'] not in ('validator', 'ci'):
+                    continue
+                by_scope[r['scope']] = r
+            current = list(by_scope.values())
+            if any(r['verdict'] == 'FAIL' for r in current):
+                gate = 'repair_required'
+            elif any(r['verdict'] == 'BLOCKED' for r in current):
+                gate = 'blocked'
+            elif all(r['verdict'] == 'PASS' and r['role'] in ('validator', 'ci') for r in current):
+                gate = 'release_ok'
+            else:
+                gate = next((v for v in ('provisional_metrics_ok', 'preview_ok', 'submitted') if any(r['verdict'] == v for r in current)), 'pending')
+        if maximum >= 3:
+            gate = 'locked_replan_required'
+        elif maximum >= 2 and gate != 'release_ok':
+            gate = 'diagnosis_only'
+        if not latest or candidate != latest['candidate']:
+            gate = 'pending'
+        if a.checkout and latest:
+            if git(a.checkout, 'status', '--porcelain', '-uall') or git(a.checkout, 'rev-parse', 'HEAD') != latest.get('candidate_sha'):
+                gate = 'blocked'
+        result = dict(ok=True, plan_rev=a.plan_rev, candidate=candidate, gateState=gate, releaseAllowed=gate == 'release_ok')
+        secure_write(d / 'state.json', result)
+        return result
+
+
+class JsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise GateError('INVALID_ARGUMENTS', detail=message)
+
+
+def parser():
+    p = JsonParser(description=__doc__)
+    p.add_argument('--json', action='store_true')
+    subs = p.add_subparsers(dest='command', required=True)
+    m = subs.add_parser('materialize')
+    m.add_argument('--profile', required=True)
+    m.add_argument('--templates', default=str(ROOT / 'config/agent-profiles.template.json'))
+    m.add_argument('--task-access', choices=['readonly', 'write'], default='write')
+    for name in ('capabilities', 'raw-options', 'override-provider', 'override-thinking'):
+        m.add_argument('--' + name)
+    m.add_argument('--user-override', action='store_true')
+    m.add_argument('--isolated-workdir', action='store_true')
+    f = subs.add_parser('freeze')
+    choice = f.add_mutually_exclusive_group(required=True)
+    choice.add_argument('--checkout')
+    choice.add_argument('--artifact', action='append')
+    f.add_argument('--matrix')
+    r = subs.add_parser('record-verdict')
+    for name in ('candidate', 'producer-id', 'scope', 'receipt-id'):
+        r.add_argument('--' + name, required=True)
+    r.add_argument('--role', required=True, choices=['author', 'lead', 'validator', 'ci'])
+    r.add_argument('--verdict', required=True, choices=['preview_ok', 'provisional_metrics_ok', 'submitted', 'PASS', 'FAIL', 'BLOCKED'])
+    r.add_argument('--evidence')
+    r.add_argument('--is-diagnosis', action='store_true')
+    s = subs.add_parser('status')
+    s.add_argument('--candidate')
+    s.add_argument('--checkout')
+    n = subs.add_parser('monitor-check')
+    n.add_argument('--job-id', required=True)
+    n.add_argument('--state', required=True, choices=['queued', 'running', 'completed', 'failed', 'unknown'])
+    n.add_argument('--milestone')
+    n.add_argument('--summary')
+    for sub in (m, f, r, s, n):
+        sub.add_argument('--json', action='store_true')
+        if sub != m:
+            sub.add_argument('--ledger', required=True)
+        if sub not in (m, n):
+            sub.add_argument('--plan-rev', required=True)
+    return p
+
+
+def main(argv=None):
+    try:
+        result = execute(parser().parse_args(argv))
+    except GateError as exc:
+        print(json.dumps(exc.result, ensure_ascii=False))
+        return 1
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        print(json.dumps(dict(ok=False, error='INVALID_INPUT', detail=str(exc)), ensure_ascii=False))
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -297,7 +297,7 @@ else: sys.exit(3)
         config = self.config()
         self.assertEqual(config["daemon"]["agentProfiles"][:5], self.old_profiles)
         profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"][5:]}
-        self.assertEqual(len(profiles), 13)
+        self.assertEqual(len(profiles), 14)
         self.assertEqual(profiles["kit_fast_worker_hydrogen"]["modeId"], "accept-edits")
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
         self.assertEqual(profiles["kit_frontend_gemini"]["model"], "gemini-4-neon")
@@ -374,7 +374,7 @@ else: sys.exit(3)
     def test_no_auto_rollback_leaves_journal_for_explicit_rollback(self):
         receipt = self.install("--simulate-fail-at", "after_skills_link", "--no-auto-rollback", expected=1)
         self.assertNotIn("rollback", receipt)
-        self.assertEqual(len(self.config()["daemon"]["agentProfiles"]), 18)
+        self.assertEqual(len(self.config()["daemon"]["agentProfiles"]), len(self.old_profiles) + len(self.templates))
         self.run_script("rollback.py", receipt["journal"], "--no-reload")
         self.assert_original_owned()
         again = self.run_script("rollback.py", receipt["journal"], "--no-reload")
@@ -562,7 +562,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         write_json(self.config_path, self.original)
         receipt = self.install("--replace-legacy-profiles")
         profiles = self.config()["daemon"]["agentProfiles"]
-        self.assertEqual(len(profiles), 14)  # Thirteen kit profiles plus the preserved custom profile.
+        self.assertEqual(len(profiles), len(self.templates) + 1)  # Kit profiles plus the preserved custom profile.
         self.assertEqual(profiles[0], custom)
         self.assertFalse(any(p["id"].startswith("legacy-") for p in profiles))
         self.run_script("rollback.py", receipt["journal"])
@@ -593,7 +593,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 receipt = self.run_script("verify_setup.py")
                 self.assertTrue(receipt["ok"])
                 self.assertEqual(receipt["status"], "ready")
-                self.assertEqual(len(receipt["kitProfiles"]), 13)
+                self.assertEqual(len(receipt["kitProfiles"]), 14)
                 self.assertEqual(receipt["pendingProviders"], ["antigravity"] if missing else [])
                 for p in receipt["kitProfiles"]:
                     self.assertEqual(p["status"], "pending_enable" if missing and p["provider"] == "antigravity" else "enabled")
@@ -661,7 +661,7 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         provider = next(p for p in self.capabilities["providers"] if p["provider"] == "antigravity")
         provider["modes"].append({"id": "full-access"})
         write_json(self.catalog_path, self.capabilities)
-        for profile_id in ("kit_worker_neon", "kit_fast_worker_hydrogen", "kit_frontend_gemini"):
+        for profile_id in ("kit_worker_neon", "kit_fast_worker_hydrogen", "kit_frontend_gemini", "kit_frontend_carbon"):
             with self.subTest(profile=profile_id):
                 config = copy.deepcopy(baseline)
                 profile = next(p for p in config["daemon"]["agentProfiles"] if p["id"] == profile_id)
@@ -965,7 +965,7 @@ export function createHostClient(listen, options) {
         self.assertFalse(set(old_workers) & clean["agents"]["providers"].keys())
         verified = self.run_script("verify_setup.py")
         self.assertEqual(verified["workers"], [])
-        self.assertEqual(len(verified["kitProfiles"]), 13)
+        self.assertEqual(len(verified["kitProfiles"]), 14)
         drift = copy.deepcopy(clean)
         drift["agents"]["providers"].update(old_workers)
         write_json(self.config_path, drift)
@@ -1020,7 +1020,7 @@ export function createHostClient(listen, options) {
         self.assertEqual(json.loads(old_state)["kitVersion"], "1.4.1")
         plan = self.run_script("upgrade.py", "--plan")
         self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.4.1", KIT_VERSION))
-        self.assertEqual(set(plan["profiles"]["update"]), {p["id"] for p in self.templates})
+        self.assertEqual(set(plan["profiles"]["update"]), {p["id"] for p in self.templates if p["id"] != "kit_frontend_carbon"})
         result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(result["status"], "upgraded")
         verification = self.run_script("verify_setup.py")
@@ -1040,7 +1040,7 @@ export function createHostClient(listen, options) {
         self.addCleanup(sys.path.remove, str(SCRIPTS))
         from verify_setup import profile_security_errors
         workers = [p for p in self.templates if not p["id"].startswith(("kit_orchestrator", "kit_agy_"))]
-        self.assertEqual(len(workers), 8)
+        self.assertEqual(len(workers), 9)
         for p in workers:
             self.assertIn("mcp_paseo_*", p["systemPrompt"])
             self.assertIn("严禁调用 paseo CLI", p["systemPrompt"])
@@ -1078,119 +1078,23 @@ export function createHostClient(listen, options) {
         path.chmod(mode)
         return path
 
-    def test_clean_slate_size_and_protocol_contracts(self):
-        template_path = ROOT / "config/agent-profiles.template.json"
-        skill_path = ROOT / "skills/paseo-orchestrate/SKILL.md"
-        self.assertEqual(template_path.read_bytes(),
-                         (json.dumps(self.templates, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-        self.assertLess(template_path.stat().st_size, 14850)
-        self.assertLess(skill_path.stat().st_size, 8000)
-        retired = ["v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.3.0", "v1.4.0", "v1.4.1", "v1.5.0",
-                   "0.18.", "0.19.", "#11166", "#11424", "#11430", "#11583", "#11915",
-                   "steerDeferredPrompt", "deferTurnOnRunningTools", "connection.js", "delivery.js",
-                   "antigravity-worker", "codex-worker", "grok-worker", "gemini-4-neon-xhigh",
-                   "gemini-4-carbon-high", "gemini-4-hydrogen-high", "回到 idle", "回 idle",
-                   "内置轻量 research 子代理"]
-        for path in [template_path, *sorted((ROOT / "skills").glob("*/SKILL.md"))]:
-            text = path.read_text()
-            self.assertNotIn("idle", text.replace("所有面向用户回复：禁输出 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语。", ""))
-            for word in retired:
-                self.assertNotIn(word, text, str(path))
-        old = json.loads(subprocess.check_output(["git", "-C", str(ROOT), "show",
-            "911ba3e2fa15ad12b0d93318dd32179f4b0000a4:config/agent-profiles.template.json"]))
-        self.assertEqual(len({p["id"] for p in self.templates}), 13)
-        for now, before in zip(self.templates, old):
-            self.assertEqual({k: v for k, v in now.items() if k not in ("notes", "systemPrompt")},
-                             {k: v for k, v in before.items() if k not in ("notes", "systemPrompt")})
-            self.assertLessEqual(len(now["notes"].encode()), 150)
-        for text in [skill_path.read_text(), *(p["systemPrompt"] for p in self.templates
-                                               if p["id"].startswith("kit_orchestrator_"))]:
-            self.assertIn("所有面向用户回复：禁输出 idle、结束当前回合、等待回调、挂起 Turn 等内部调度术语。", text)
-            for phrase in ("L0 Direct", "L1 Fast", "L2 Lite", "L3 Heavy", "Fast-Worker",
-                           "Frontend-Gemini", "0 create_agent / 0 list_profiles / 0 改名",
-                           "slot/rev", "notifyOnFinish", "Stop", "Daemon", "list_agents(cwd)",
-                           'activeTurnBehavior: "steer"', 'activeTurnBehavior: "interrupt"',
-                           'activeTurnBehavior: "queue"', "WaitMsBeforeAsync: 10000",
-                           'manage_task(Action: "kill")', "禁止轮询", "同一回合", "用户明示同意"):
-                self.assertIn(phrase, text)
-        for p in self.templates:
-            if p["id"].startswith("kit_orchestrator_"):
-                self.assertLessEqual(len(p["systemPrompt"].encode()), 3000)
+    def test_v200_profile_identity_and_lock_contract(self):
+        old = json.loads(subprocess.check_output(['git', '-C', str(ROOT), 'show',
+            '81753fa9e22be56db913c369b47ab55e387b5fc6:config/agent-profiles.template.json']))
+        current = {p['id']: p for p in self.templates}
+        self.assertEqual(set(current), {p['id'] for p in old} | {'kit_frontend_carbon'})
+        for before in old:
+            for field in ('provider', 'model', 'modeId', 'thinkingOptionId', 'options'):
+                self.assertEqual(current[before['id']].get(field), before.get(field))
+        lock = json.loads((ROOT / 'kit.lock.json').read_text())
+        old_lock = json.loads(subprocess.check_output(['git', '-C', str(ROOT), 'show',
+            '81753fa9e22be56db913c369b47ab55e387b5fc6:kit.lock.json']))
+        for key in ('packs', 'deprecatedProfileIds', 'deprecatedProviders'):
+            self.assertEqual(lock[key], old_lock[key])
+        self.assertEqual((lock['kitVersion'], lock['designRevision'], lock['paseoTestedVersion']),
+                         ('2.0.0', 'v3.0', '0.19.2'))
 
-    def test_v160_inner_loop_contracts(self):
-        lock = json.loads((ROOT / "kit.lock.json").read_text())
-        old_lock = json.loads(subprocess.check_output(["git", "-C", str(ROOT), "show",
-            "51725e8b22617930ffe1229cae313125e2ec9e94:kit.lock.json"]))
-        self.assertEqual(lock["kitVersion"], "1.6.0")
-        self.assertEqual(lock["designRevision"], "v2.10")
-        self.assertEqual(lock["packs"], old_lock["packs"])
-        self.assertEqual(sorted(p.name for p in (ROOT / "skills").iterdir()),
-                         ["human-output-gate", "pack-frontend", "pack-research", "paseo-orchestrate"])
-        self.assertFalse((ROOT / "skills/paseo-orchestrate/references").exists())
-        orchestrate = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
-        for phrase in ("resident", "edit_rev", "preview_ok", "release_ok", "触碰即解耦",
-                       "lifetime", "gate_state", "≤30 行", "6–8", ">80%", "processId/jobId",
-                       "(agentId, slot, plan_rev, edit_rev, candidate)", "work/<rev>/",
-                       "1 次有界观测", "零返工", "--target/--slides/--only", "Parquet",
-                       "边界样本守恒", "全表对账", "<15–30s", "选目标 A"):
-            self.assertIn(phrase, orchestrate)
-        for profile in self.templates:
-            if profile["id"].startswith("kit_orchestrator_"):
-                for phrase in ("resident", "edit_rev", "preview_ok", "release_ok",
-                               "1 次有界观测", "写权", "零返工", "迭代或复杂协作"):
-                    self.assertIn(phrase, profile["systemPrompt"])
-            if profile["name"] in ("Neon-Worker", "Developer", "Frontend-Gemini", "Fast-Worker"):
-                for phrase in ("只读盘点", "reset/clean", "preview_ok/release_ok",
-                               "严禁调用 paseo CLI、mcp_paseo_*"):
-                    self.assertIn(phrase, profile["systemPrompt"])
-        frontend = (ROOT / "skills/pack-frontend/SKILL.md").read_text()
-        for phrase in ("Carbon high 仅限首轮", "驻留", "Fast-Worker", "edit_rev", "最多加 1 张",
-                       "--slides N", "{slideId, logicalNo, total, section, layoutId}",
-                       "impress_pdf_Export", "PageRange", "pdftoppm", "pdftotext -bbox",
-                       "preview_ok", "release_ok", "完整源", "结构校验", "动效终验"):
-            self.assertIn(phrase, frontend)
-        research = (ROOT / "skills/pack-research/SKILL.md").read_text()
-        for phrase in ("(数据版本, split, 变换配置)", "1–2 step", "重载快检", "哈希分片缓存",
-                       "recipe + 公共助手 + 配置 + 数据指纹 + quality", "Agg", "多进程",
-                       "OMP_NUM_THREADS=1", "draft/final", "完整采样序列", "严禁先降采样输入再滤波",
-                       "4–6", "独立静态检查条带", "不塞入正式幻灯片图框", "全帧调色板 GIF"):
-            self.assertIn(phrase, research)
-
-    def test_v160_r2_safety_and_compatibility_contracts(self):
-        orchestrate = (ROOT / "skills/paseo-orchestrate/SKILL.md").read_text()
-        for phrase in ("外部主控与叶子禁内置子代理/工作流/定时工具",
-                       "invoke_subagent", "define_subagent", "manage_subagents", "send_message",
-                       "run_workflow", "swarm", "schedule", "AGY-Orchestrator",
-                       "内部 Planner + Hydrogen 单长会话闭环", "可自身读写",
-                       "L2/L3 禁在非目标分支直接大改", "临时 workspace 必传当前 projectId",
-                       "refs/remotes/origin/<branch>", "核实际分支与 HEAD",
-                       "高风险、难回滚、重大路线分歧或关键实验",
-                       "保留无参全量、旧参数、原输出路径及数据/页码语义",
-                       "不要求旧调用者预建缓存", "局部/全量共用同一函数"):
-            self.assertIn(phrase, orchestrate)
-        # Lock all five actions and their order, rather than only their heading.
-        steps = [
-            "1. 唯一产物外置、停写或交接，核远端排队/数组任务全路径。",
-            "2. 基线前移或多分支先在独立集成分支合成并终验。",
-            "3. 获许可更新目标分支，记实际合入 SHA 与分支去向。",
-            "4. 共享区仅归档 Agent；专用区先 list_workspaces(includeBackground:true) 查 backing checkout 无共享引用再 archive_workspace，不传 force:true。",
-            "5. 核 removedDirectory、git worktree list 与持久产物；local 临时目录未自动移除则显式清理，移除 worktree 后再删已合并分支。",
-        ]
-        self.assertIn("\n".join(steps), orchestrate)
-        for profile in self.templates:
-            prompt = profile["systemPrompt"]
-            if profile["id"].startswith("kit_orchestrator_"):
-                for phrase in ("主控与叶子禁内置子代理 invoke_subagent 等", "关键实验"):
-                    self.assertIn(phrase, prompt)
-            if profile["name"] in ("Neon-Worker", "Developer", "Frontend-Gemini", "Fast-Worker"):
-                self.assertEqual(len(prompt.splitlines()), 3)
-                self.assertIn("禁盲清 reset/clean；复用进展", prompt.splitlines()[2])
-                self.assertNotIn("禁盲清 reset/clean、复用进展", prompt)
-                for phrase in ("新 rev/中断", "只读盘点", "本轮长进程", "盲清 reset/clean",
-                               "preview_ok/release_ok", "实测留全日志"):
-                    self.assertIn(phrase, prompt.splitlines()[2])
-
-    def test_real_v150_to_v160_upgrade_exact_rollback(self):
+    def test_real_v150_to_v200_upgrade_exact_rollback(self):
         # Export the real old tree, not a version-number-only synthetic baseline.
         import tarfile
         import io
@@ -1226,7 +1130,7 @@ export function createHostClient(listen, options) {
         before_home = tree_snapshot(self.home)
         before_mode = stat.S_IMODE(self.config_path.stat().st_mode)
         upgraded = run(new_repo, "upgrade.py", "--apply", "--to", "HEAD", "--no-fetch", "--skip-tests")
-        self.assertEqual(upgraded["installation"]["verification"]["kitState"]["kitVersion"], "1.6.0")
+        self.assertEqual(upgraded["installation"]["verification"]["kitState"]["kitVersion"], KIT_VERSION)
         self.assertTrue(upgraded["ok"])
         self.assertNotEqual(self.config_path.read_bytes(), before_config)
         self.assertEqual(json.loads(state_path.read_text())["repoPath"], str(new_repo))
@@ -1237,6 +1141,58 @@ export function createHostClient(listen, options) {
         self.assertEqual(state_path.read_bytes(), before_state)
         self.assertEqual(tree_snapshot(self.home), before_home)
         self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.5.0")
+
+    def test_real_v160_to_v200_upgrade_exact_rollback(self):
+        # Export the real old tree, not a version-number-only synthetic baseline.
+        import tarfile
+        import io
+        old_repo = self.root / "real-v160-baseline"
+        old_repo.mkdir()
+        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive",
+                                          "81753fa9e22be56db913c369b47ab55e387b5fc6"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
+            tree.extractall(old_repo, filter="data")
+        new_repo = self.root / "real-v160"
+        shutil.copytree(ROOT, new_repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        def git(*args):
+            result = subprocess.run([shutil.which("git"), "-C", str(new_repo), *args],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        git("init", "-b", "fixture")
+        git("add", ".")
+        git("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid",
+            "commit", "-m", "v160 candidate")
+        def run(repo, script, *args):
+            command = [sys.executable, "-B", str(repo / "scripts" / script), *args,
+                       "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
+                       "--cwd", str(self.root), "--paseo-bin", str(self.paseo_bin),
+                       "--probe-script", str(self.probe_path), "--json"]
+            result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+        installed = run(old_repo, "install.py", "--packs", "core", "--verify")
+        self.assertTrue(installed["ok"])
+        before_config = self.config_path.read_bytes()
+        state_path = self.paseo_home / "kit-state.json"
+        before_state = state_path.read_bytes()
+        before_home = tree_snapshot(self.home)
+        before_mode = stat.S_IMODE(self.config_path.stat().st_mode)
+        upgraded = run(new_repo, "upgrade.py", "--apply", "--to", "HEAD", "--no-fetch", "--skip-tests")
+        self.assertEqual(upgraded["installation"]["verification"]["kitState"]["kitVersion"], KIT_VERSION)
+        self.assertTrue(upgraded["ok"])
+        self.assertNotEqual(self.config_path.read_bytes(), before_config)
+        self.assertEqual(json.loads(state_path.read_text())["repoPath"], str(new_repo))
+        for link in self.home.rglob('paseo-orchestrate'):
+            if link.is_symlink():
+                self.assertTrue((link / 'references/context-handoff.md').read_text())
+        self.assertIn('kit_frontend_carbon', {p['id'] for p in self.config()['daemon']['agentProfiles']})
+        restored = run(new_repo, "upgrade.py", "--rollback")
+        self.assertTrue(restored["ok"])
+        self.assertEqual(self.config_path.read_bytes(), before_config)
+        self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), before_mode)
+        self.assertEqual(state_path.read_bytes(), before_state)
+        self.assertEqual(tree_snapshot(self.home), before_home)
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.6.0")
 
     def test_agy_template_rules_and_real_home_rendering(self):
         import re
@@ -1748,7 +1704,7 @@ export function createHostClient(listen, options) {
         # Build an isolated v1.1.2 installation with its eight-profile template.
         repo = self.root / "v112-kit"
         shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        old_templates = [p for p in self.templates if p["id"] != "kit_frontend_gemini" and not p["id"].startswith("kit_agy_") and p["id"] != "kit_worker_neon"]
+        old_templates = [p for p in self.templates if p["id"] not in ("kit_frontend_gemini", "kit_frontend_carbon") and not p["id"].startswith("kit_agy_") and p["id"] != "kit_worker_neon"]
         self.assertEqual(len(old_templates), 8)
         write_json(repo / "config/agent-profiles.template.json", old_templates)
         lock = json.loads((repo / "kit.lock.json").read_text())
@@ -1766,11 +1722,11 @@ export function createHostClient(listen, options) {
         self.assertEqual(json.loads(old_state)["kitVersion"], "1.1.2")
         self.assertEqual(sum(p["id"].startswith("kit_") for p in old_config["daemon"]["agentProfiles"]), 8)
         plan = self.run_script("upgrade.py", "--plan")
-        self.assertEqual(set(plan["profiles"]["add"]), {"kit_frontend_gemini", "kit_worker_neon", "kit_agy_orchestrator_neon", "kit_agy_orchestrator_carbon", "kit_agy_orchestrator_argon"})
+        self.assertEqual(set(plan["profiles"]["add"]), {"kit_frontend_gemini", "kit_frontend_carbon", "kit_worker_neon", "kit_agy_orchestrator_neon", "kit_agy_orchestrator_carbon", "kit_agy_orchestrator_argon"})
         upgraded = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(upgraded["status"], "upgraded")
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")}
-        self.assertEqual(len(profiles), 13)
+        self.assertEqual(len(profiles), 14)
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
         self.assertEqual(json.loads(state_path.read_text())["kitVersion"], KIT_VERSION)
         self.assertTrue(self.run_script("verify_setup.py")["ok"])

@@ -34,7 +34,7 @@
 - 
 
 ### 需要你拍板的事项
-- （Deep 档即使为 0 项，也须等你明示批准后放行执行。）
+- 仅列影响授权、成本或不可逆后果的未决事项。
 
 ---
 
@@ -45,3 +45,7 @@
 
 ### 接口契约与禁止事项
 - 
+
+## 证据状态
+
+preview_ok / provisional_metrics_ok 不替代 release_ok。作者提交，独立 Validator 或 CI 签 PASS。长作业 Submit-and-Yield 报 SUBMITTED；workspace_script 托管常驻服务，monitor-check 过滤常态观测。视觉首轮由 Frontend-Carbon 负责，任务包不预计算像素坐标。

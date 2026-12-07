@@ -12,8 +12,9 @@
   "activeAgents": [],
   "heartbeats": [],
   "evidenceDir": "evidence/",
-  "l3UserApproved": false,
   "baseSha": "",
   "branch": "",
-  "useWorktree": false
+  "useWorktree": false,
+  "gateState": "pending",
+  "releaseAllowed": false
 }

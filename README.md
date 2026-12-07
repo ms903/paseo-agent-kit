@@ -45,24 +45,24 @@ python3 scripts/verify_setup.py
 python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```
 
-## v1.6.0 升级与修复
+## v2.0.0 升级与修复
 
-同写域持续打磨采用 resident，复用原 agentId；每轮只传 edit_rev 差量与最新证据。preview_ok 表示局部反馈就绪，可先呈交；用户确认收口并冻结全验达到 release_ok 后才归档。一次性槽仍收证即归档，13 个角色非文案字段不变。
+同写域持续打磨采用 resident，复用原 agentId；每轮只传 edit_rev 差量与最新证据。preview_ok 表示局部反馈就绪，可先呈交；用户确认收口并冻结全验达到 release_ok 后才归档。一次性槽仍收证即归档，保留 13 个稳定 ID，新增 Frontend-Carbon，共 14 个角色。
 
 转向按返工代价而非紧急程度：已自然结束直接续发；Codex 仅在途动作仍有用且能在作废写入前采纳时 steer，作废路径立即 interrupt；AGY/Grok 即时改向显式 interrupt。queue 仅用于零返工纯追加收尾。内循环覆盖靶向单测、训练冒烟、ETL 分区与单页预览，正式交付仍走全量门禁。
 
 安装器自动合并宿主及全部合法隔离 kit-home 的 AGY settings.json，保留用户其他字段和自定义规则。模板同时管理 `toolPermission: "always-proceed"`、`allowNonWorkspaceAccess: true` 与 `permissions.allow/ask/deny`，保留用户显式 `strict` 并在自检拦截。Worker 使用 `accept-edits`，任务契约限定操作范围；细粒度权限启用时，日常命令/测试 allow，推送/删除/联网安装 ask，危险命令与明确凭据路径 deny，用户既有更严格规则继续有效。文件规则不等于 shell 沙箱。全目标预检拒绝 symlink 和坏 JSON，目标以 0600 原子写入；原文件备份为私密 `.agy-*.bak`。未被外部修改时回滚逐字节还原原权限；有正常后续编辑时仅撤销本次拥有项。`--repair` 自动补齐新账号，`verify_setup.py` 拦截权限/规则漂移与 strict 冲突。
 
-详见 [当前设计](docs/DESIGN_v2.10.md)。真机更新前先看脱敏计划；不要输出配置原文、Token 或环境变量。
+详见 [当前设计](docs/DESIGN_v3.0.md)。真机更新前先看脱敏计划；不要输出配置原文、Token 或环境变量。
 
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v1.6.0 --json
+python3 scripts/upgrade.py --plan --to v2.0.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
 python3 scripts/upgrade.py --apply --fetch
 # 指定版本
-python3 scripts/upgrade.py --apply --to v1.6.0
+python3 scripts/upgrade.py --apply --to v2.0.0
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
@@ -78,3 +78,17 @@ python3 scripts/upgrade.py --rollback
 状态账本 `~/.paseo/kit-state.json` 和事务记录均为 0600；缓存位于 `~/.paseo/kit-cache/external/<repoHash16>-<commit12>/`。无账本的 v1.0.0 从最新成功收据或已有配置推断。真机执行前先审阅脱敏计划，不输出配置原文或环境变量。
 
 本地实例探测认证依次选择目标地址密码、本地凭据、`PASEO_PASSWORD`。已有本地凭据时不会被无关的环境密码覆盖；只有目标地址无密码且本地凭据不存在时才使用环境密码。
+
+## v2.0.0 的确定性协作门禁
+
+需要派工参数时先物化模板，避免手拼 options 层级：
+
+```bash
+python3 scripts/orch_ctl.py materialize --profile kit_developer_sol61 --json
+python3 scripts/orch_ctl.py freeze --ledger /tmp/task-ledger --plan-rev r1 --checkout /path/to/clean-checkout --json
+python3 scripts/orch_ctl.py status --ledger /tmp/task-ledger --plan-rev r1 --checkout /path/to/clean-checkout --json
+```
+
+`record-verdict` 绑定冻结候选与唯一 receipt-id；只有 validator/ci 可签 PASS。
+`monitor-check` 只在异常、终态或新里程碑返回 shouldWakeLead，普通 running 采样仅写日志。
+完整命令参数见各子命令 `--help`。三层证据为 preview_ok、provisional_metrics_ok 与 release_ok；作者提交不等于独立放行。
