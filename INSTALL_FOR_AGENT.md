@@ -56,16 +56,18 @@ python3 scripts/verify_setup.py
    ```bash
    python3 scripts/upgrade.py --apply --fetch
    # 或指定版本
-   python3 scripts/upgrade.py --apply --to v2.0.0
+   python3 scripts/upgrade.py --apply --to v2.0.1
    ```
 
    默认 `--apply` 会尝试拉取 origin 并快进当前分支；默认拉取失败时可离线继续，`--fetch` 则要求拉取成功。`--to main` 也会先拉取并快进本地 main。`--no-fetch` 仅用于明确不联网的更新。预检或终验失败时恢复升级前分支指针及检出状态。
 2. **沙箱提权硬规**：执行更新的 Agent 若处于目录写受限沙箱（如 Codex `workspace-write`），运行 `install.py` 或 `upgrade.py --apply` 必须申请提权，以写入宿主 `~/.paseo` 配置及 `~/.codex`、`~/.gemini`、`~/.grok` 技能软链。严禁只跑 `--plan` / `--dry-run` 就宣称更新成功。
-3. **完成核对硬规**：确认更新收据 `ok == true`；再执行 `python3 scripts/verify_setup.py --json`，确认其 `ok == true` 且 `kitState.kitVersion` 与仓库 `kit.lock.json` 的 `kitVersion` 一致（当前为 `2.0.0`）。汇报脱敏结果与 `pendingProviders`。
+3. **完成核对硬规**：确认更新收据 `ok == true`；再执行 `python3 scripts/verify_setup.py --json`，确认其 `ok == true` 且 `kitState.kitVersion` 与仓库 `kit.lock.json` 的 `kitVersion` 一致（当前为 `2.0.1`）。汇报脱敏结果与 `pendingProviders`。
 
 宿主需有 `paseo + node` 及至少一个 Agent CLI（`agy` / `codex` / `grok`）。未安装 CLI 或未配置的可选 Provider 对应角色为 `pending_enable`，列入 `pendingProviders`，不导致整单回滚；零可用 Profile、三侧 Agent CLI 全缺，或已就绪 Provider 的模型/思考档/模式校验失败仍触发回滚。
 
-## v2.0.0 升级与修复
+## v2.0.1 升级与修复
+
+本版原生恢复 `grill-me`：5 个主控角色卡与 Contract 先自查代码、配置和日志中的事实；对真实歧义用带推荐默认项的紧凑问题问清再冻结契约，明确不凑题，契约内常规动作不重复讨批。无需安装外部消歧技能。
 
 同写域持续打磨采用 resident，复用原 agentId；每轮只传 edit_rev 差量与最新证据。preview_ok 表示局部反馈就绪，可先呈交；用户确认收口并冻结全验达到 release_ok 后才归档。一次性槽仍收证即归档，保留 13 个稳定 ID，新增 Frontend-Carbon，共 14 个角色。
 
@@ -78,9 +80,9 @@ python3 scripts/verify_setup.py
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v2.0.0 --json
+python3 scripts/upgrade.py --plan --to v2.0.1 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
-python3 scripts/upgrade.py --apply --to v2.0.0
+python3 scripts/upgrade.py --apply --to v2.0.1
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
@@ -93,7 +95,7 @@ python3 scripts/upgrade.py --rollback
 
 本地实例探测认证依次选择目标地址密码、本地凭据、`PASEO_PASSWORD`。已有本地凭据时不会被无关的环境密码覆盖；只有目标地址无密码且本地凭据不存在时才使用环境密码。
 
-## v2.0.0 安装后新增能力
+## v2.0.1 安装后新增能力
 
 确认共有 14 个稳定 Profile，包含 `kit_frontend_carbon`；通过已安装的
 `paseo-orchestrate/references/` 读取验收与交接参考。运行协议门禁使用仓库

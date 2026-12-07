@@ -42,6 +42,25 @@ class OrchGateTest(unittest.TestCase):
                          '--producer-id', rid, '--verdict', verdict, '--scope', scope,
                          '--receipt-id', rid, *extra, error=error)
 
+    def test_grill_me_control_plane_contract(self):
+        profiles = {p['id']: p for p in json.loads(
+            (ROOT / 'config/agent-profiles.template.json').read_text())}
+        ids = ('kit_orchestrator_neon', 'kit_orchestrator_carbon',
+               'kit_agy_orchestrator_neon', 'kit_agy_orchestrator_carbon',
+               'kit_agy_orchestrator_argon')
+        sections = {}
+        for pid in ids:
+            prompt = profiles[pid]['systemPrompt']
+            sections[pid] = (prompt.split('## 协作\n', 1)[1]
+                             if pid.startswith('kit_orchestrator_') else prompt)
+        skill = (ROOT / 'skills/paseo-orchestrate/SKILL.md').read_text()
+        sections['Contract'] = skill.split('### Contract：', 1)[1].split('\n### ', 1)[0]
+        for name, text in sections.items():
+            with self.subTest(section=name):
+                for required in ('grill-me', '自查', '推荐', 'Non-Goals'):
+                    self.assertIn(required, text)
+                self.assertLess(text.index('自查'), text.index('grill-me'))
+
     def test_vm1_materialization_safety(self):
         profiles = json.loads((ROOT / 'config/agent-profiles.template.json').read_text())
         codex = [p for p in profiles if p['provider'] == 'codex']

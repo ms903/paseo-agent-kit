@@ -45,7 +45,9 @@ python3 scripts/verify_setup.py
 python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```
 
-## v2.0.0 升级与修复
+## v2.0.1 升级与修复
+
+本版原生恢复 `grill-me`：5 个主控角色卡与 Contract 先自查代码、配置和日志中的事实；对真实歧义用带推荐默认项的紧凑问题问清再冻结契约，明确不凑题，契约内常规动作不重复讨批。无需安装外部消歧技能。
 
 同写域持续打磨采用 resident，复用原 agentId；每轮只传 edit_rev 差量与最新证据。preview_ok 表示局部反馈就绪，可先呈交；用户确认收口并冻结全验达到 release_ok 后才归档。一次性槽仍收证即归档，保留 13 个稳定 ID，新增 Frontend-Carbon，共 14 个角色。
 
@@ -58,11 +60,11 @@ python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v2.0.0 --json
+python3 scripts/upgrade.py --plan --to v2.0.1 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
 python3 scripts/upgrade.py --apply --fetch
 # 指定版本
-python3 scripts/upgrade.py --apply --to v2.0.0
+python3 scripts/upgrade.py --apply --to v2.0.1
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
@@ -79,7 +81,7 @@ python3 scripts/upgrade.py --rollback
 
 本地实例探测认证依次选择目标地址密码、本地凭据、`PASEO_PASSWORD`。已有本地凭据时不会被无关的环境密码覆盖；只有目标地址无密码且本地凭据不存在时才使用环境密码。
 
-## v2.0.0 的确定性协作门禁
+## v2.0.1 的确定性协作门禁
 
 需要派工参数时先物化模板，避免手拼 options 层级：
 

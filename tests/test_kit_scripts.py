@@ -1092,7 +1092,7 @@ export function createHostClient(listen, options) {
         for key in ('packs', 'deprecatedProfileIds', 'deprecatedProviders'):
             self.assertEqual(lock[key], old_lock[key])
         self.assertEqual((lock['kitVersion'], lock['designRevision'], lock['paseoTestedVersion']),
-                         ('2.0.0', 'v3.0', '0.19.2'))
+                         ('2.0.1', 'v3.0', '0.19.2'))
 
     def test_real_v150_to_v200_upgrade_exact_rollback(self):
         # Export the real old tree, not a version-number-only synthetic baseline.
