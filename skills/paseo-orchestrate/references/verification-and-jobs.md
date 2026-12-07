@@ -10,8 +10,8 @@ Validator 独立起步，同 plan_rev 驻留复验；输出目录读 VERIFY_OUT_
 
 ## 2+1 硬熔断
 
-按 (plan_rev, scope) 累计正式 FAIL；BLOCKED 不消耗代码修复次数。
-两次普通 FAIL 后只允许一次新根因诊断修复，第三次 FAIL 后 locked_replan_required。
+按 plan_rev 全局及各 scope 统计收到独立 validator/ci FAIL 的不同候选数，取最大值；同候选多条 FAIL 只计一次，BLOCKED 不消耗额度。
+两个候选失败后只允许唯一诊断候选；其 author 提交与 validator/ci 验收共用名额，可沿用准入标记。第三个候选失败后 locked_replan_required，拒绝新候选。
 换 producer_id 或缺陷标签不清零；重规划须重新明确授权、边界与预算，不能改标签继续普通修。
 回执 receipt_id 幂等，历史 FAIL/BLOCKED 永不覆写；旧候选回执标记 superseded。
 state.json 仅是视图，放行必须重新从冻结记录和 receipts 推导。

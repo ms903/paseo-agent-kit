@@ -71,25 +71,37 @@ def git(directory, *args):
 
 
 def materialize(a):
-    p = copy.deepcopy(next((p for p in read_json(a.templates) if p['id'] == a.profile), None))
+    templates = read_json(a.templates)
+    p = copy.deepcopy(next((p for p in templates if p['id'] == a.profile), None))
     if p is None:
         raise GateError('PROFILE_NOT_FOUND')
     provider, model = p['provider'], p['model']
-    if a.override_provider:
-        provider, model = a.override_provider.split('/', 1)
+    if a.override_provider is not None:
+        parts = a.override_provider.split('/')
+        if len(parts) != 2 or not all(part.strip() for part in parts):
+            raise GateError('INVALID_PROVIDER_FORMAT')
+        provider, model = parts
+    crossed_provider = provider != p['provider']
     thinking = a.override_thinking or p.get('thinkingOptionId')
     if not a.user_override and (thinking in ('max', 'ultra') or (provider, model) != (p['provider'], p['model'])):
         raise GateError('UNAPPROVED_TIER_ESCALATION')
-    options = json.loads(a.raw_options) if a.raw_options is not None else p.get('options')
+    target = next((t for t in templates if t['provider'] == provider and t['model'] == model), {})
+    defaults = target if crossed_provider else p
+    options = json.loads(a.raw_options) if a.raw_options is not None else defaults.get('options')
     if options is not None and not isinstance(options, dict):
         raise GateError('INVALID_OPTIONS')
     if provider == 'codex' and options is not None and 'multi_agent_v2' in options:
         raise GateError('CODEX_OPTIONS_FLATTENED')
     mode = p.get('modeId')
+    cap = {}
     if a.capabilities:
         caps = read_json(a.capabilities)
         cap = next((c for c in caps['providers'] if c['provider'] == provider), {})
         if cap.get('modes') == []:
+            mode = None
+    if crossed_provider:
+        valid_modes = {m['id'] if isinstance(m, dict) else m for m in cap.get('modes', [])}
+        if mode not in valid_modes:
             mode = None
     sandbox = (options or {}).get('sandbox_mode')
     if a.task_access == 'readonly' and (mode == 'full-access' or sandbox == 'danger-full-access' or
@@ -103,6 +115,17 @@ def materialize(a):
     if a.user_override:
         result['contractParity'] = dict(inheritLanguage=True, inheritSafetySandbox=True, inheritVerificationGates=True)
     return result
+
+
+def failure_budget(receipts):
+    """Count independent failed candidates, not defect labels or receipt volume."""
+    independent = [r for r in receipts if not r['superseded'] and
+                   r['verdict'] == 'FAIL' and r['role'] in ('validator', 'ci')]
+    by_scope = {}
+    for r in independent:
+        by_scope.setdefault(r['scope'], set()).add(r['candidate'])
+    global_count = len({r['candidate'] for r in independent})
+    return max([global_count, *(len(candidates) for candidates in by_scope.values())])
 
 
 def execute(a):
@@ -138,6 +161,8 @@ def execute(a):
                 candidate = next(iter(artifacts.values())) if len(artifacts) == 1 else hashlib.sha256(json.dumps(artifacts, sort_keys=True).encode()).hexdigest()
                 record = dict(artifacts=artifacts)
             record.update(plan_rev=a.plan_rev, candidate=candidate, matrix=read_json(a.matrix) if a.matrix and a.matrix.endswith('.json') else (Path(a.matrix).read_text() if a.matrix else None))
+            if failure_budget(receipts) >= 3 and candidate not in {r['candidate'] for r in frozen}:
+                raise GateError('LOCKED_REPLAN_REQUIRED')
             append(d / 'frozen_candidates.jsonl', record)
             return dict(ok=True, **record)
         if a.command == 'record-verdict':
@@ -152,25 +177,28 @@ def execute(a):
             r = dict(plan_rev=a.plan_rev, candidate=a.candidate, role=a.role, producer_id=a.producer_id,
                      verdict=a.verdict, scope=a.scope, receipt_id=a.receipt_id, evidence=a.evidence,
                      is_diagnosis=a.is_diagnosis, superseded=stale)
+            if failure_budget(receipts) >= 3 and a.candidate not in {f['candidate'] for f in frozen[:-1]}:
+                raise GateError('LOCKED_REPLAN_REQUIRED')
             if stale:
                 append(d / 'receipts.jsonl', r)
                 raise GateError('STALE_CANDIDATE_RECEIPT', receipt=r)
-            scope_rows = [r for r in receipts if r['scope'] == a.scope and not r['superseded']]
-            failures = sum(r['verdict'] == 'FAIL' for r in scope_rows)
-            if failures >= 3:
+            failed_count = failure_budget(receipts)
+            if failed_count >= 3:
                 raise GateError('LOCKED_REPLAN_REQUIRED')
-            if (a.is_diagnosis and any(r['is_diagnosis'] for r in scope_rows)) or (failures >= 2 and not a.is_diagnosis):
+            diagnosis_candidates = {receipt['candidate'] for receipt in receipts
+                                    if not receipt['superseded'] and receipt['is_diagnosis']}
+            admitted_diagnosis = a.candidate in diagnosis_candidates
+            if a.is_diagnosis and diagnosis_candidates and not admitted_diagnosis:
                 raise GateError('ORDINARY_REPAIR_EXHAUSTED')
+            if failed_count >= 2 and not (a.is_diagnosis or admitted_diagnosis):
+                raise GateError('ORDINARY_REPAIR_EXHAUSTED')
+            r['is_diagnosis'] = a.is_diagnosis or admitted_diagnosis
             append(d / 'receipts.jsonl', r)
             return dict(ok=True, receipt=r)
         candidate = a.candidate or (latest['candidate'] if latest else None)
         active = [r for r in receipts if r['candidate'] == candidate and not r['superseded']]
         gate = 'pending'
-        counts = {}
-        for r in receipts:
-            if not r['superseded'] and r['verdict'] == 'FAIL':
-                counts[r['scope']] = counts.get(r['scope'], 0) + 1
-        maximum = max(counts.values(), default=0)
+        maximum = failure_budget(receipts)
         if active:
             by_scope = {}
             for r in active:
@@ -192,7 +220,7 @@ def execute(a):
             gate = 'locked_replan_required'
         elif maximum >= 2 and gate != 'release_ok':
             gate = 'diagnosis_only'
-        if not latest or candidate != latest['candidate']:
+        if maximum < 3 and (not latest or candidate != latest['candidate']):
             gate = 'pending'
         if a.checkout and latest:
             if git(a.checkout, 'status', '--porcelain', '-uall') or git(a.checkout, 'rev-parse', 'HEAD') != latest.get('candidate_sha'):

@@ -12,7 +12,7 @@ Contract 冻结目标与验收语义；Assignment 交出完整执行责任；Cap
 
 scripts/orch_ctl.py 提供 materialize、freeze、record-verdict、status、monitor-check 五个 CLI 子命令，也可导入 execute。
 materialize 保留 settings.features.features.multi_agent_v2 嵌套，拒绝拍平、只读越权与未批准升档；用户 override 继承语言、安全和验收底线。
-freeze 拒绝脏树；非 Git 文件以 SHA-256 指纹冻结。record-verdict 按 receipt_id 幂等追加，过期回执不晋级。两次普通 FAIL 后仅一次诊断修，三次 FAIL 锁死；BLOCKED 不扣代码修复额度。
+freeze 拒绝脏树；非 Git 文件以 SHA-256 指纹冻结。record-verdict 按 receipt_id 幂等追加，过期回执不晋级。按 plan_rev 全局及 scope 统计独立 FAIL 的不同候选，取最大值；两候选失败后只允许一个诊断候选，其提交与验收共用名额，三候选失败锁死新准入；BLOCKED 不扣额度。
 status 忽略手改 state.json，从冻结对象与回执推导 releaseAllowed；可传 checkout 实查 HEAD 与干净度。本地账本防误判，独立身份可信性仍由受保护 CI 或宿主权限保证。
 
 ## 上下文与长作业

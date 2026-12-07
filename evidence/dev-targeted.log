@@ -1,6 +1,0 @@
-test_v112_eight_profiles_upgrade_adds_frontend_and_rollback_removes_it (test_kit_scripts.KitScriptsTest.test_v112_eight_profiles_upgrade_adds_frontend_and_rollback_removes_it) ... ok
-
-----------------------------------------------------------------------
-Ran 1 test in 3.327s
-
-OK

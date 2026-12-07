@@ -99,24 +99,75 @@ class OrchGateTest(unittest.TestCase):
         self.assertFalse(self.call('status', '--checkout', str(repo))['releaseAllowed'])
 
     def test_vm3_receipt_budget_stale_and_idempotence(self):
-        c = self.freeze()
-        self.receipt(c, 'BLOCKED', 'env')
-        self.receipt(c, 'FAIL', 'one')
-        self.receipt(c, 'FAIL', 'one')
-        self.receipt(c, 'FAIL', 'two')
+        c1 = self.freeze('first')
+        self.receipt(c1, 'BLOCKED', 'env')
+        self.receipt(c1, 'FAIL', 'one')
+        self.receipt(c1, 'FAIL', 'one')
+        self.receipt(c1, 'FAIL', 'same-candidate-another-fail')
+        self.assertEqual(self.call('status')['gateState'], 'repair_required')
+        c2 = self.freeze('second')
+        self.receipt(c2, 'FAIL', 'two')
         self.assertEqual(self.call('status')['gateState'], 'diagnosis_only')
-        self.receipt(c, 'FAIL', 'changed-producer', error='ORDINARY_REPAIR_EXHAUSTED')
-        self.receipt(c, 'FAIL', 'diagnosis', '--is-diagnosis')
+        c3 = self.freeze('third')
+        self.receipt(c3, 'submitted', 'ordinary', role='author', error='ORDINARY_REPAIR_EXHAUSTED')
+        self.receipt(c3, 'submitted', 'diagnosis-author', '--is-diagnosis', role='author')
+        self.receipt(c3, 'FAIL', 'diagnosis-validator', '--is-diagnosis')
         self.assertEqual(self.call('status')['gateState'], 'locked_replan_required')
-        self.receipt(c, 'PASS', 'four', '--is-diagnosis', error='LOCKED_REPLAN_REQUIRED')
-        # Independent scope is not a rename of the failed scope; old receipts
-        # cannot certify a newer frozen object even on that independent scope.
-        newer = self.freeze('new')
-        self.receipt(c, 'PASS', 'late', scope='docs', error='STALE_CANDIDATE_RECEIPT')
+        self.receipt(c3, 'PASS', 'four', '--is-diagnosis', error='LOCKED_REPLAN_REQUIRED')
+        self.freeze_refused('fourth', 'LOCKED_REPLAN_REQUIRED')
+        self.receipt(c1, 'PASS', 'late', scope='docs', error='STALE_CANDIDATE_RECEIPT')
         self.assertFalse(self.call('status')['releaseAllowed'])
-        self.assertEqual(len((self.ledger / 'receipts.jsonl').read_text().splitlines()), 5)
-        self.assertTrue(json.loads((self.ledger / 'receipts.jsonl').read_text().splitlines()[-1])['superseded'])
-        self.assertNotEqual(c, newer)
+        records = [json.loads(line) for line in (self.ledger / 'receipts.jsonl').read_text().splitlines()]
+        self.assertEqual(len(records), 7)
+        self.assertTrue(records[-1]['superseded'])
+
+    def freeze_refused(self, text, error):
+        p = self.root / 'artifact'
+        p.write_text(text)
+        self.call('freeze', '--artifact', str(p), error=error)
+
+    def test_edit2_scope_renaming_cannot_escape_global_failure_budget(self):
+        for number in range(1, 4):
+            c = self.freeze('candidate-' + str(number))
+            extra = ('--is-diagnosis',) if number == 3 else ()
+            self.receipt(c, 'FAIL', 'producer-' + str(number), *extra, scope=f'R{number}-F1')
+        self.assertEqual(self.call('status')['gateState'], 'locked_replan_required')
+        self.freeze_refused('candidate-4', 'LOCKED_REPLAN_REQUIRED')
+        # Even a caller that bypasses freeze cannot register a fresh candidate.
+        self.receipt('candidate-4', 'submitted', 'producer-4', '--is-diagnosis',
+                     role='author', scope='R4-F1', error='LOCKED_REPLAN_REQUIRED')
+        self.receipt('candidate-4', 'FAIL', 'producer-4-fail', scope='R4-F1',
+                     error='LOCKED_REPLAN_REQUIRED')
+
+    def test_edit2_diagnosis_candidate_submission_and_pass_share_admission(self):
+        for number in (1, 2):
+            c = self.freeze('failed-' + str(number))
+            self.receipt(c, 'FAIL', 'f' + str(number))
+        third = self.freeze('diagnosis')
+        self.receipt(third, 'submitted', 'ordinary-third', role='author', error='ORDINARY_REPAIR_EXHAUSTED')
+        self.receipt(third, 'submitted', 'd-author', '--is-diagnosis', role='author')
+        self.receipt(third, 'PASS', 'd-validator', '--is-diagnosis')
+        self.assertEqual(self.call('status')['gateState'], 'release_ok')
+        self.assertTrue(self.call('status')['releaseAllowed'])
+        # Subsequent receipts inherit this candidate's admission without a flag.
+        self.receipt(third, 'PASS', 'd-ci', role='ci')
+        self.assertTrue(self.call('status')['releaseAllowed'])
+        fourth = self.freeze('another-diagnosis')
+        self.receipt(fourth, 'submitted', 'second-diagnosis', '--is-diagnosis',
+                     role='author', error='ORDINARY_REPAIR_EXHAUSTED')
+
+    def test_edit2_duplicate_and_non_independent_failures_do_not_consume_candidates(self):
+        c = self.freeze()
+        for role in ('author', 'lead'):
+            self.receipt(c, 'FAIL', role + '-fail', role=role)
+        self.receipt(c, 'BLOCKED', 'environment')
+        for index in range(4):
+            self.receipt(c, 'FAIL', 'independent-' + str(index), scope='R' + str(index))
+        self.assertEqual(self.call('status')['gateState'], 'repair_required')
+        next_candidate = self.freeze('ordinary-next')
+        self.receipt(next_candidate, 'submitted', 'next-author', role='author')
+        self.receipt(next_candidate, 'PASS', 'next-validator')
+        self.assertTrue(self.call('status')['releaseAllowed'])
 
     def test_vm4_monitor_pre_wake_filter(self):
         for _ in range(48):
@@ -132,17 +183,55 @@ class OrchGateTest(unittest.TestCase):
         self.assertFalse(self.call('monitor-check', '--job-id', 'job', '--state', 'running', '--milestone', 'epoch1')['shouldWakeLead'])
 
 
-    def test_diagnosis_pass_can_release_and_non_json_matrix(self):
-        c = self.freeze()
-        self.receipt(c, 'FAIL', 'f1')
-        self.receipt(c, 'FAIL', 'f2')
-        self.receipt(c, 'PASS', 'd1', '--is-diagnosis')
-        self.assertTrue(self.call('status')['releaseAllowed'])
-        self.receipt(c, 'PASS', 'd2', '--is-diagnosis', error='ORDINARY_REPAIR_EXHAUSTED')
+    def test_non_json_matrix(self):
+        self.freeze()
         matrix = self.root / 'matrix.md'
         matrix.write_text('frozen acceptance')
         p = self.root / 'artifact'
         self.assertEqual(self.call('freeze', '--artifact', str(p), '--matrix', str(matrix))['matrix'], matrix.read_text())
+
+    def test_edit2_provider_format_and_cross_provider_settings(self):
+        for invalid in ('codex', '/model', 'codex/', '', ' /model', 'codex/ ', 'codex/model/extra'):
+            self.call('materialize', '--profile', 'kit_frontend_gemini', '--user-override',
+                      '--override-provider', invalid, error='INVALID_PROVIDER_FORMAT')
+        args = ('materialize', '--profile', 'kit_frontend_gemini', '--user-override',
+                '--override-provider', 'codex/new-model')
+        r = self.call(*args)
+        self.assertNotIn('modeId', r['settings'])
+        self.assertNotIn('features', r['settings'])
+        r = self.call('materialize', '--profile', 'kit_developer_sol61', '--user-override',
+                      '--override-provider', 'antigravity/new-model')
+        self.assertNotIn('modeId', r['settings'])
+        self.assertNotIn('features', r['settings'])
+        caps = self.root / 'caps.json'
+        for provider, modes, expected in [
+                ('antigravity', ['accept-edits'], None),
+                ('codex', ['auto-review'], None),
+                ('codex', [], None),
+                ('codex', [{'id': 'accept-edits'}], 'accept-edits')]:
+            caps.write_text(json.dumps({'providers': [{'provider': provider, 'modes': modes}]}))
+            r = self.call(*args, '--capabilities', str(caps))
+            self.assertEqual(r['settings'].get('modeId'), expected)
+        # Known target models inherit target options, not AGY-specific settings.
+        r = self.call('materialize', '--profile', 'kit_frontend_gemini', '--user-override',
+                      '--override-provider', 'codex/gpt-6.1-sol')
+        self.assertIs(r['settings']['features']['features']['multi_agent_v2'], False)
+        self.call(*args, '--task-access', 'readonly', error='READONLY_FULL_ACCESS_FORBIDDEN')
+        self.call(*args, '--task-access', 'readonly', '--raw-options', '{"sandbox_mode":"danger-full-access"}',
+                  '--isolated-workdir', error='READONLY_FULL_ACCESS_FORBIDDEN')
+
+    def test_edit2_role_boundaries_and_fact_capsule(self):
+        profiles = {p['id']: p for p in json.loads((ROOT / 'config/agent-profiles.template.json').read_text())}
+        neon = profiles['kit_worker_neon']['systemPrompt']
+        self.assertIn('严禁 UI 视觉实现', neon)
+        self.assertNotIn('视觉任务遵循 pack-frontend', neon)
+        developer = profiles['kit_developer_sol61']['systemPrompt']
+        for responsibility in ('SSH 运维', '编译构建', '数据库', '部署自动化'):
+            self.assertIn(responsibility, developer)
+        capsule = ROOT / 'templates/run-ledger/00-context-capsule.template.md'
+        self.assertTrue(capsule.is_file())
+        for field in ('plan_rev', '在途作业', '唯一写域', '待核实', '原始日志'):
+            self.assertIn(field, capsule.read_text())
 
     def test_vm5_skill_references_and_retired_providers(self):
         for p in (ROOT / 'skills').rglob('*.md'):
