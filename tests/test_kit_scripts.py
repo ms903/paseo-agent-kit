@@ -1115,7 +1115,7 @@ export function createHostClient(listen, options) {
         for profile in self.templates:
             self.assertLessEqual(len(profile["notes"].encode()), 150)
         lock = previous("kit.lock.json")
-        lock.update(kitVersion="2.1.0", designRevision="v3.0", paseoTestedVersion="0.20.3")
+        lock.update(kitVersion="2.1.0", designRevision="v3.0", paseoTestedVersion="0.21.1")
         self.assertEqual(json.loads((ROOT / "kit.lock.json").read_text()), lock)
 
     def test_real_v150_upgrade_exact_rollback(self):
