@@ -625,23 +625,28 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 self.assertIn("mode_unverified", next(p for p in receipt["profiles"] if p["id"] == name)["reasons"])
 
     def test_verify_rejects_profile_security_drift(self):
-        self.install()
+        control = self.install("--verify")["verification"]
+        self.assertTrue(control["ok"])
+        self.assertEqual(len(control["kitProfiles"]), 17)
+        self.assertTrue(all(p["status"] == "enabled" for p in control["kitProfiles"]))
         baseline = self.config()
         missing = object()
         cases = [(p["id"], ("provider",), "grok" if p["provider"] == "codex" else "codex", "provider_mismatch") for p in self.templates]
         for profile_id in ("kit_researcher_grok",):
             cases.extend((profile_id, ("options", "auto_accept"), value, "auto_accept_not_false")
                          for value in (True, 0, missing))
-        for profile_id in (p["id"] for p in self.templates if p["provider"] == "codex"):
+        for template in (p for p in self.templates if p["provider"] == "codex"):
+            profile_id = template["id"]
             if profile_id != "kit_orchestrator_astra":
                 cases.append((profile_id, ("modeId",), "full-access", "full_access_mode"))
+                expected = template["options"].get("sandbox_mode", missing)
+                cases.extend((profile_id, ("options", "sandbox_mode"), value, "sandbox_mode_mismatch")
+                             for value in ("danger-full-access", "read-only", "workspace-write", missing)
+                             if value != expected)
             for tier in ("ultra", "persistent"):
                 cases.append((profile_id, ("thinkingOptionId",), tier, tier + "_delegation_forbidden"))
             cases.extend((profile_id, ("options", "features", "multi_agent_v2"), value, "multi_agent_v2_not_false")
                          for value in (True, 0, missing))
-        for profile_id in ("kit_planner_gpt", "kit_validator_astra", "kit_validator_sol61"):
-            cases.extend((profile_id, ("options", "sandbox_mode"), value, "sandbox_mode_mismatch")
-                         for value in ("danger-full-access", missing))
         for profile_id, keys, value, reason in cases:
             with self.subTest(profile=profile_id, field=keys, value="missing" if value is missing else value):
                 config = copy.deepcopy(baseline)

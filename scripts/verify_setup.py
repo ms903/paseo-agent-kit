@@ -70,13 +70,13 @@ def profile_security_errors(profile, template):
         tier = profile.get("thinkingOptionId")
         if tier in ("ultra", "persistent"):
             reasons.append(f"{tier}_delegation_forbidden")
-        if template["id"] != "kit_orchestrator_astra" and profile.get("modeId") == "full-access":
-            reasons.append("full_access_mode")
+        if template["id"] != "kit_orchestrator_astra":
+            if profile.get("modeId") == "full-access":
+                reasons.append("full_access_mode")
+            if options.get("sandbox_mode") != template["options"].get("sandbox_mode"):
+                reasons.append("sandbox_mode_mismatch")
         if multi_agent_setting(options) is not False:
             reasons.append("multi_agent_v2_not_false")
-        sandbox = template["options"].get("sandbox_mode")
-        if sandbox is not None and options.get("sandbox_mode") != sandbox:
-            reasons.append("sandbox_mode_mismatch")
     if profile["id"] in ("kit_worker_neon", "kit_frontend_carbon", "kit_frontend_gemini", "kit_fast_worker_hydrogen") and profile.get("modeId") == "full-access":
         reasons.append("full_access_mode")
     return ["PROFILE_SECURITY_DRIFT:" + profile["id"] + ":" + reason for reason in reasons]
