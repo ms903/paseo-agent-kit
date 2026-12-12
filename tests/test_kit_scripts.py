@@ -14,6 +14,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 KIT_VERSION = json.loads((ROOT / "kit.lock.json").read_text())["kitVersion"]
+V201 = "39cdfb9102c4be6bd7a7626677f0da0f2387a642"
+ASTRA_ADDITIONS = {"kit_orchestrator_astra", "kit_developer_astra", "kit_validator_astra"}
 NODE = shutil.which("node")
 REAL_CLI = Path(os.environ.get("PASEO_CLI_DIR", str(Path(shutil.which("paseo")).resolve().parents[1])))
 SECRET = "KIT_CANARY_API_KEY_DO_NOT_PRINT_123456789"
@@ -54,7 +56,7 @@ class KitScriptsTest(unittest.TestCase):
         self.config_path = self.paseo_home / "config.json"
         self.old_profiles = [{"id": "legacy-" + str(i), "name": name, "provider": "codex",
                               "model": "old-model", "options": {"local_note": i}}
-                             for i, name in enumerate(("Orchestrator", "Developer", "Fast-Worker",
+                             for i, name in enumerate(("Orchestrator", "Developer", "Validator", "Fast-Worker",
                                                        "Planner-GPT", "Researcher-Grok"))]
         self.original = {"version": 1, "daemon": {"auth": {"password": PASSWORD},
                           "mcp": {"injectIntoAgents": True}, "autoArchiveAfterMerge": True,
@@ -295,9 +297,9 @@ else: sys.exit(3)
         self.assertTrue(receipt["ok"])
         self.assertEqual(receipt["status"], "ready")
         config = self.config()
-        self.assertEqual(config["daemon"]["agentProfiles"][:5], self.old_profiles)
-        profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"][5:]}
-        self.assertEqual(len(profiles), 14)
+        self.assertEqual(config["daemon"]["agentProfiles"][:len(self.old_profiles)], self.old_profiles)
+        profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"][len(self.old_profiles):]}
+        self.assertEqual(len(profiles), 17)
         self.assertEqual(profiles["kit_fast_worker_hydrogen"]["modeId"], "accept-edits")
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
         self.assertEqual(profiles["kit_frontend_gemini"]["model"], "gemini-4-neon")
@@ -547,8 +549,8 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 if flags:
                     self.assertFalse(any(p["id"].startswith("legacy-") for p in profiles))
                 else:
-                    self.assertEqual(profiles[:6], [p for p in self.original["daemon"]["agentProfiles"]
-                                                   if p != remove])
+                    kept = [p for p in self.original["daemon"]["agentProfiles"] if p != remove]
+                    self.assertEqual(profiles[:len(kept)], kept)
                 owned = json.loads(Path(receipt["journal"]).read_text())["owned"]["profiles"]
                 self.assertIn(remove["id"], owned["ids"])
                 self.assertNotIn(keep["id"], owned["ids"])
@@ -593,11 +595,11 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
                 receipt = self.run_script("verify_setup.py")
                 self.assertTrue(receipt["ok"])
                 self.assertEqual(receipt["status"], "ready")
-                self.assertEqual(len(receipt["kitProfiles"]), 14)
+                self.assertEqual(len(receipt["kitProfiles"]), 17)
                 self.assertEqual(receipt["pendingProviders"], ["antigravity"] if missing else [])
                 for p in receipt["kitProfiles"]:
                     self.assertEqual(p["status"], "pending_enable" if missing and p["provider"] == "antigravity" else "enabled")
-                self.assertEqual(len(receipt["legacyProfiles"]), 5)
+                self.assertEqual(len(receipt["legacyProfiles"]), len(self.old_profiles))
                 planner = next(p for p in receipt["kitProfiles"] if p["id"] == "kit_planner_gpt")
                 self.assertEqual(planner["options"]["sandbox_mode"], "read-only")
                 self.assertFalse(planner["options"]["multi_agent_v2"])
@@ -630,10 +632,14 @@ os.execv({git!r}, [{git!r}, *sys.argv[1:]])
         for profile_id in ("kit_researcher_grok",):
             cases.extend((profile_id, ("options", "auto_accept"), value, "auto_accept_not_false")
                          for value in (True, 0, missing))
-        for profile_id in ("kit_developer_sol61", "kit_validator_sol61", "kit_planner_gpt", "kit_specialist_astra"):
+        for profile_id in (p["id"] for p in self.templates if p["provider"] == "codex"):
+            if profile_id != "kit_orchestrator_astra":
+                cases.append((profile_id, ("modeId",), "full-access", "full_access_mode"))
+            for tier in ("ultra", "persistent"):
+                cases.append((profile_id, ("thinkingOptionId",), tier, tier + "_delegation_forbidden"))
             cases.extend((profile_id, ("options", "features", "multi_agent_v2"), value, "multi_agent_v2_not_false")
                          for value in (True, 0, missing))
-        for profile_id in ("kit_planner_gpt", "kit_validator_sol61"):
+        for profile_id in ("kit_planner_gpt", "kit_validator_astra", "kit_validator_sol61"):
             cases.extend((profile_id, ("options", "sandbox_mode"), value, "sandbox_mode_mismatch")
                          for value in ("danger-full-access", missing))
         for profile_id, keys, value, reason in cases:
@@ -965,7 +971,7 @@ export function createHostClient(listen, options) {
         self.assertFalse(set(old_workers) & clean["agents"]["providers"].keys())
         verified = self.run_script("verify_setup.py")
         self.assertEqual(verified["workers"], [])
-        self.assertEqual(len(verified["kitProfiles"]), 14)
+        self.assertEqual(len(verified["kitProfiles"]), 17)
         drift = copy.deepcopy(clean)
         drift["agents"]["providers"].update(old_workers)
         write_json(self.config_path, drift)
@@ -1020,7 +1026,9 @@ export function createHostClient(listen, options) {
         self.assertEqual(json.loads(old_state)["kitVersion"], "1.4.1")
         plan = self.run_script("upgrade.py", "--plan")
         self.assertEqual((plan["fromVersion"], plan["toVersion"]), ("1.4.1", KIT_VERSION))
-        self.assertEqual(set(plan["profiles"]["update"]), {p["id"] for p in self.templates if p["id"] != "kit_frontend_carbon"})
+        additions = ASTRA_ADDITIONS | {"kit_frontend_carbon"}
+        self.assertEqual(set(plan["profiles"]["add"]), additions)
+        self.assertEqual(set(plan["profiles"]["update"]), {p["id"] for p in self.templates} - additions)
         result = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(result["status"], "upgraded")
         verification = self.run_script("verify_setup.py")
@@ -1040,7 +1048,7 @@ export function createHostClient(listen, options) {
         self.addCleanup(sys.path.remove, str(SCRIPTS))
         from verify_setup import profile_security_errors
         workers = [p for p in self.templates if not p["id"].startswith(("kit_orchestrator", "kit_agy_"))]
-        self.assertEqual(len(workers), 9)
+        self.assertEqual(len(workers), 11)
         for p in workers:
             self.assertIn("mcp_paseo_*", p["systemPrompt"])
             self.assertIn("严禁调用 paseo CLI", p["systemPrompt"])
@@ -1078,33 +1086,57 @@ export function createHostClient(listen, options) {
         path.chmod(mode)
         return path
 
-    def test_v200_profile_identity_and_lock_contract(self):
-        old = json.loads(subprocess.check_output(['git', '-C', str(ROOT), 'show',
-            '81753fa9e22be56db913c369b47ab55e387b5fc6:config/agent-profiles.template.json']))
-        current = {p['id']: p for p in self.templates}
-        self.assertEqual(set(current), {p['id'] for p in old} | {'kit_frontend_carbon'})
+    def test_v210_profile_identity_and_lock_contract(self):
+        def previous(path):
+            return json.loads(subprocess.check_output(["git", "-C", str(ROOT), "show", V201 + ":" + path]))
+
+        old = previous("config/agent-profiles.template.json")
+        current = {p["id"]: p for p in self.templates}
+        self.assertEqual(len(old), 14)
+        self.assertEqual(set(current), {p["id"] for p in old} | ASTRA_ADDITIONS)
         for before in old:
-            for field in ('provider', 'model', 'modeId', 'thinkingOptionId', 'options'):
-                self.assertEqual(current[before['id']].get(field), before.get(field))
-        lock = json.loads((ROOT / 'kit.lock.json').read_text())
-        old_lock = json.loads(subprocess.check_output(['git', '-C', str(ROOT), 'show',
-            '81753fa9e22be56db913c369b47ab55e387b5fc6:kit.lock.json']))
-        for key in ('packs', 'deprecatedProfileIds', 'deprecatedProviders'):
-            self.assertEqual(lock[key], old_lock[key])
-        self.assertEqual((lock['kitVersion'], lock['designRevision'], lock['paseoTestedVersion']),
-                         ('2.0.1', 'v3.0', '0.19.2'))
+            if before["id"] in ("kit_planner_gpt", "kit_specialist_astra"):
+                before["model"] = "gpt-6.3-astra"
+            elif before["id"] in ("kit_developer_sol61", "kit_validator_sol61"):
+                before["name"] += " (Sol 6.1)"
+            self.assertEqual(current[before["id"]], before)
+        for role, name, mode, tier, sandbox in (
+                ("orchestrator", "Paseo-Lead", "full-access", "max", None),
+                ("developer", "Developer", "auto-review", "high", None),
+                ("validator", "Validator", "auto-review", "xhigh", "workspace-write")):
+            profile = current[f"kit_{role}_astra"]
+            self.assertEqual(profile["name"], name + " (Astra 6.3)")
+            self.assertEqual((profile["provider"], profile["model"]), ("codex", "gpt-6.3-astra"))
+            self.assertEqual((profile["modeId"], profile["thinkingOptionId"]), (mode, tier))
+            options = {"plan_mode": False, "service_tier": "default", "features": {"multi_agent_v2": False}}
+            if sandbox:
+                options["sandbox_mode"] = sandbox
+            self.assertEqual(profile["options"], options)
+        for profile in self.templates:
+            self.assertLessEqual(len(profile["notes"].encode()), 150)
+        lock = previous("kit.lock.json")
+        lock.update(kitVersion="2.1.0", designRevision="v3.0", paseoTestedVersion="0.20.3")
+        self.assertEqual(json.loads((ROOT / "kit.lock.json").read_text()), lock)
 
-    def test_real_v150_to_v200_upgrade_exact_rollback(self):
+    def test_real_v150_upgrade_exact_rollback(self):
+        self.check_real_upgrade("1.5.0", "51725e8b22617930ffe1229cae313125e2ec9e94")
+
+    def test_real_v160_upgrade_exact_rollback(self):
+        self.check_real_upgrade("1.6.0", "81753fa9e22be56db913c369b47ab55e387b5fc6")
+
+    def test_real_v201_to_v210_upgrade_exact_rollback(self):
+        self.check_real_upgrade("2.0.1", V201)
+
+    def check_real_upgrade(self, version, revision):
         # Export the real old tree, not a version-number-only synthetic baseline.
         import tarfile
         import io
-        old_repo = self.root / "real-v150"
+        old_repo = self.root / ("real-v" + version)
         old_repo.mkdir()
-        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive",
-                                          "51725e8b22617930ffe1229cae313125e2ec9e94"])
+        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", revision])
         with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
             tree.extractall(old_repo, filter="data")
-        new_repo = self.root / "real-v160"
+        new_repo = self.root / "candidate"
         shutil.copytree(ROOT, new_repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
         def git(*args):
             result = subprocess.run([shutil.which("git"), "-C", str(new_repo), *args],
@@ -1113,7 +1145,7 @@ export function createHostClient(listen, options) {
         git("init", "-b", "fixture")
         git("add", ".")
         git("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid",
-            "commit", "-m", "v160 candidate")
+            "commit", "-m", "kit candidate")
         def run(repo, script, *args):
             command = [sys.executable, "-B", str(repo / "scripts" / script), *args,
                        "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
@@ -1122,61 +1154,25 @@ export function createHostClient(listen, options) {
             result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return json.loads(result.stdout)
+        # The old Specialist needs 6.2 during installation only.
+        legacy_caps = copy.deepcopy(self.capabilities)
+        codex = next(p for p in legacy_caps["providers"] if p["provider"] == "codex")
+        codex["models"].append({"id": "gpt-6.2-astra", "thinkingOptions": [{"id": "xhigh"}]})
+        write_json(self.catalog_path, legacy_caps)
         installed = run(old_repo, "install.py", "--packs", "core", "--verify")
+        write_json(self.catalog_path, self.capabilities)
         self.assertTrue(installed["ok"])
         before_config = self.config_path.read_bytes()
         state_path = self.paseo_home / "kit-state.json"
         before_state = state_path.read_bytes()
         before_home = tree_snapshot(self.home)
         before_mode = stat.S_IMODE(self.config_path.stat().st_mode)
-        upgraded = run(new_repo, "upgrade.py", "--apply", "--to", "HEAD", "--no-fetch", "--skip-tests")
-        self.assertEqual(upgraded["installation"]["verification"]["kitState"]["kitVersion"], KIT_VERSION)
-        self.assertTrue(upgraded["ok"])
-        self.assertNotEqual(self.config_path.read_bytes(), before_config)
-        self.assertEqual(json.loads(state_path.read_text())["repoPath"], str(new_repo))
-        restored = run(new_repo, "upgrade.py", "--rollback")
-        self.assertTrue(restored["ok"])
-        self.assertEqual(self.config_path.read_bytes(), before_config)
-        self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), before_mode)
-        self.assertEqual(state_path.read_bytes(), before_state)
-        self.assertEqual(tree_snapshot(self.home), before_home)
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.5.0")
-
-    def test_real_v160_to_v200_upgrade_exact_rollback(self):
-        # Export the real old tree, not a version-number-only synthetic baseline.
-        import tarfile
-        import io
-        old_repo = self.root / "real-v160-baseline"
-        old_repo.mkdir()
-        archive = subprocess.check_output(["git", "-C", str(ROOT), "archive",
-                                          "81753fa9e22be56db913c369b47ab55e387b5fc6"])
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
-            tree.extractall(old_repo, filter="data")
-        new_repo = self.root / "real-v160"
-        shutil.copytree(ROOT, new_repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        def git(*args):
-            result = subprocess.run([shutil.which("git"), "-C", str(new_repo), *args],
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        git("init", "-b", "fixture")
-        git("add", ".")
-        git("-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid",
-            "commit", "-m", "v160 candidate")
-        def run(repo, script, *args):
-            command = [sys.executable, "-B", str(repo / "scripts" / script), *args,
-                       "--paseo-home", str(self.paseo_home), "--home-dir", str(self.home),
-                       "--cwd", str(self.root), "--paseo-bin", str(self.paseo_bin),
-                       "--probe-script", str(self.probe_path), "--json"]
-            result = subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return json.loads(result.stdout)
-        installed = run(old_repo, "install.py", "--packs", "core", "--verify")
-        self.assertTrue(installed["ok"])
-        before_config = self.config_path.read_bytes()
-        state_path = self.paseo_home / "kit-state.json"
-        before_state = state_path.read_bytes()
-        before_home = tree_snapshot(self.home)
-        before_mode = stat.S_IMODE(self.config_path.stat().st_mode)
+        self.assertEqual(json.loads(before_state)["kitVersion"], version)
+        if version == "2.0.1":
+            plan = run(new_repo, "upgrade.py", "--plan")
+            self.assertEqual(set(plan["profiles"]["add"]), ASTRA_ADDITIONS)
+            self.assertEqual(set(plan["profiles"]["update"]), {
+                "kit_developer_sol61", "kit_validator_sol61", "kit_planner_gpt", "kit_specialist_astra"})
         upgraded = run(new_repo, "upgrade.py", "--apply", "--to", "HEAD", "--no-fetch", "--skip-tests")
         self.assertEqual(upgraded["installation"]["verification"]["kitState"]["kitVersion"], KIT_VERSION)
         self.assertTrue(upgraded["ok"])
@@ -1185,14 +1181,15 @@ export function createHostClient(listen, options) {
         for link in self.home.rglob('paseo-orchestrate'):
             if link.is_symlink():
                 self.assertTrue((link / 'references/context-handoff.md').read_text())
-        self.assertIn('kit_frontend_carbon', {p['id'] for p in self.config()['daemon']['agentProfiles']})
+        actual = [p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")]
+        self.assertCountEqual(actual, self.templates)
         restored = run(new_repo, "upgrade.py", "--rollback")
         self.assertTrue(restored["ok"])
         self.assertEqual(self.config_path.read_bytes(), before_config)
         self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), before_mode)
         self.assertEqual(state_path.read_bytes(), before_state)
         self.assertEqual(tree_snapshot(self.home), before_home)
-        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], "1.6.0")
+        self.assertEqual(json.loads(state_path.read_text())["kitVersion"], version)
 
     def test_agy_template_rules_and_real_home_rendering(self):
         import re
@@ -1704,7 +1701,9 @@ export function createHostClient(listen, options) {
         # Build an isolated v1.1.2 installation with its eight-profile template.
         repo = self.root / "v112-kit"
         shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        old_templates = [p for p in self.templates if p["id"] not in ("kit_frontend_gemini", "kit_frontend_carbon") and not p["id"].startswith("kit_agy_") and p["id"] != "kit_worker_neon"]
+        old_templates = json.loads(subprocess.check_output(
+            ["git", "-C", str(ROOT), "show",
+             "6469e7982d7b8729aa99a94a551a9825d1dd0813:config/agent-profiles.template.json"]))
         self.assertEqual(len(old_templates), 8)
         write_json(repo / "config/agent-profiles.template.json", old_templates)
         lock = json.loads((repo / "kit.lock.json").read_text())
@@ -1722,11 +1721,11 @@ export function createHostClient(listen, options) {
         self.assertEqual(json.loads(old_state)["kitVersion"], "1.1.2")
         self.assertEqual(sum(p["id"].startswith("kit_") for p in old_config["daemon"]["agentProfiles"]), 8)
         plan = self.run_script("upgrade.py", "--plan")
-        self.assertEqual(set(plan["profiles"]["add"]), {"kit_frontend_gemini", "kit_frontend_carbon", "kit_worker_neon", "kit_agy_orchestrator_neon", "kit_agy_orchestrator_carbon", "kit_agy_orchestrator_argon"})
+        self.assertEqual(set(plan["profiles"]["add"]), ASTRA_ADDITIONS | {"kit_frontend_gemini", "kit_frontend_carbon", "kit_worker_neon", "kit_agy_orchestrator_neon", "kit_agy_orchestrator_carbon", "kit_agy_orchestrator_argon"})
         upgraded = self.run_script("upgrade.py", "--apply", "--skip-tests", "--no-fetch")
         self.assertEqual(upgraded["status"], "upgraded")
         profiles = {p["id"]: p for p in self.config()["daemon"]["agentProfiles"] if p["id"].startswith("kit_")}
-        self.assertEqual(len(profiles), 14)
+        self.assertEqual(len(profiles), 17)
         self.assertEqual(profiles["kit_frontend_gemini"]["modeId"], "accept-edits")
         self.assertEqual(json.loads(state_path.read_text())["kitVersion"], KIT_VERSION)
         self.assertTrue(self.run_script("verify_setup.py")["ok"])

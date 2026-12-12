@@ -28,7 +28,7 @@ PROVIDER_CLIS = {"antigravity": "agy", "codex": "codex", "grok": "grok"}
 
 SKILL_ROOTS = {"codex": ".codex/skills", "antigravity": ".gemini/config/skills",
                "grok": ".grok/skills"}
-LEGACY_PROFILE_NAMES = ("Orchestrator", "Orchestrator-Carbon")
+LEGACY_PROFILE_NAMES = ("Orchestrator", "Orchestrator-Carbon", "Developer", "Validator")
 FAIL_STEPS = ("after_backup", "after_providers_write", "after_reload1", "after_probe",
               "after_profiles_write", "after_reload2", "after_skills_link", "after_agy_settings_write")
 

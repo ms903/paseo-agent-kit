@@ -21,6 +21,11 @@ def safe_boolean(value):
     return value if isinstance(value, bool) else None
 
 
+def multi_agent_setting(options):
+    features = options.get("features")
+    return features.get("multi_agent_v2") if isinstance(features, dict) else None
+
+
 def skill_state(path):
     if path.is_symlink():
         kind = "symlink" if path.exists() else "broken_symlink"
@@ -45,7 +50,7 @@ def profile_summary(profile, capabilities, template=None, available_clis=None, c
         public_options["auto_accept"] = options["auto_accept"]
     if options.get("sandbox_mode") in ("read-only", "workspace-write", "danger-full-access"):
         public_options["sandbox_mode"] = options["sandbox_mode"]
-    multi = options.get("features", {}).get("multi_agent_v2")
+    multi = multi_agent_setting(options)
     if isinstance(multi, bool):
         public_options["multi_agent_v2"] = multi
     summary["options"] = public_options
@@ -61,17 +66,17 @@ def profile_security_errors(profile, template):
     if profile["id"] == "kit_researcher_grok":
         if options.get("auto_accept") is not False:
             reasons.append("auto_accept_not_false")
-    if profile["id"] in ("kit_developer_sol61", "kit_validator_sol61",
-                          "kit_planner_gpt", "kit_specialist_astra"):
-        if profile.get("thinkingOptionId") == "ultra":
-            reasons.append("ultra_delegation_forbidden")
-        if profile.get("modeId") == "full-access":
+    if template["provider"] == "codex":
+        tier = profile.get("thinkingOptionId")
+        if tier in ("ultra", "persistent"):
+            reasons.append(f"{tier}_delegation_forbidden")
+        if template["id"] != "kit_orchestrator_astra" and profile.get("modeId") == "full-access":
             reasons.append("full_access_mode")
-        if options.get("features", {}).get("multi_agent_v2") is not False:
+        if multi_agent_setting(options) is not False:
             reasons.append("multi_agent_v2_not_false")
-        if profile["id"] in ("kit_planner_gpt", "kit_validator_sol61"):
-            if options.get("sandbox_mode") != template["options"]["sandbox_mode"]:
-                reasons.append("sandbox_mode_mismatch")
+        sandbox = template["options"].get("sandbox_mode")
+        if sandbox is not None and options.get("sandbox_mode") != sandbox:
+            reasons.append("sandbox_mode_mismatch")
     if profile["id"] in ("kit_worker_neon", "kit_frontend_carbon", "kit_frontend_gemini", "kit_fast_worker_hydrogen") and profile.get("modeId") == "full-access":
         reasons.append("full_access_mode")
     return ["PROFILE_SECURITY_DRIFT:" + profile["id"] + ":" + reason for reason in reasons]

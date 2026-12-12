@@ -79,14 +79,17 @@ Type C 独立验收交冻结对象、PASS/FAIL/BLOCKED 与最小反例。
 
 ## 角色选择围绕当前未知
 
-Planner-GPT 做方案挑刺；Researcher-Grok 查证来源。
-Developer 负责后端、算法、数据和测试，不负责视觉审美。
+17 个角色中，Paseo-Lead (Astra 6.3 / Neon / Carbon) 是并列主控，按任务选一个。
+Astra 主控统一通过 Paseo MCP 派单，禁止 Codex 内置子代理 spawn_agent；审美、UI、前端视觉和 PPT 版式必须跨模型交给 Gemini，不亲写或裁决。
+三站启用 Astra 6.3 前逐站确认 `codex-cli >= 0.177.1`。
+
+Astra 6.3 主力梯队：Developer 做后端、算法、数据和测试，Planner-GPT 只读挑刺，Validator 独立验收，Specialist-Astra 按授权诊断或定向修复。
+Sol 6.1 梯队：Developer 做轻快开发，Validator 从新上下文对 Astra 候选做异构交叉验收。
+Researcher-Grok 查证来源。
 Frontend-Carbon 负责首轮视觉语言、母版与复杂版式冲突。
 Frontend-Gemini 负责常规视觉实现与驻留迭代。
 Neon-Worker 做通用实现，Fast-Worker 做小范围定值修改。
-Validator 从独立上下文验证冻结对象。
-Specialist-Astra 按授权选择只读诊断或最小定向修复。
-Solo-AGY 是内部 Planner + Hydrogen 单会话闭环，默认不外派。
+Solo-AGY (Neon / Carbon / Argon) 是内部 Planner + Hydrogen 单会话闭环，默认不外派。
 多路并行、独立验收、专职视觉或跨天作业切换 Paseo-Lead。
 
 ## 用确定性工具守门
@@ -94,8 +97,9 @@ Solo-AGY 是内部 Planner + Hydrogen 单会话闭环，默认不外派。
 scripts/orch_ctl.py materialize 从薄角色卡生成 create_agent 参数。
 Codex options 原样放入 settings.features，保留双层 features 嵌套。
 只读任务必须满足安全沙箱底线；隔离声明不豁免 full-access 禁令。
-主控默认不能自行升至 max/ultra 或模板外模型。
-用户明确点名时用 user-override，继承语言、安全与验收门禁。
+Astra 主控可直接使用模板默认 max。切换模型或用 --override-thinking 指定 max/ultra/persistent 时，须经用户明确授权并传 --user-override。
+通过 --capabilities 核对宿主支持的思考档；授权不豁免物理能力、语言、安全或验收约束。
+同模型按控制面与叶子分开匹配；普通叶子切换到 Astra 或 Neon 时按通用执行叶子物化。
 freeze 拒绝脏 checkout，记录候选和矩阵；record-verdict 追加独立回执。
 status 从冻结账本与回执派生状态，不信任手改 state.json。
 monitor-check 在唤醒前去重过滤，普通运行观测只入日志。

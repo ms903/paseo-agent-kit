@@ -4,14 +4,12 @@
 
 ## 核心特点
 
-- **纯通用编排核心（`--packs core`）**：不绑定 Git 仓库、不绑定科研或浏览器，内置四档任务分级（`L0 Direct / L1 Fast / L2 Lite / L3 Heavy`）、L3 用户强同意门禁与四类停机红线、候选冻结对象独立验收、2 轮返工熔断、Subagent 归档与 Worktree 5 步安全收尾，以及**自主重命名 Session 与 Paseo Workspace**。
-- **异构互补与成本倾斜**：
-  - 主控：`Gemini 4 Neon (xhigh)`（备 `Carbon high`）—— 负责自然沟通、意图理解、方案仲裁、降噪翻译与收尾统筹；
-  - 后端硬契约与独立验收主力：`GPT-6.1 Sol`（编码 `high`，规划与验收 `xhigh`，难活可拉 `max`）；
-  - 前端与审美：`Frontend-Gemini`，常规 Neon xhigh，首轮母版/复杂冲突 Carbon high；禁止派 GPT 写视觉代码或做审美评判；
-  - 极速轻量与试读：`Gemini 4 Hydrogen (high)`；
-  - 高杠杆攻坚兜底：`GPT-6.2 Astra (xhigh)`（严格控量）；
-  - 实时文献/网络/API 查证：`Grok 4.7 (high)`。
+- **编排核心（`--packs core`）**：按授权、写域和证据分配工作。小改动由同一作者持续迭代，正式交付冻结候选，由独立验收者核实结果。
+- **17 个角色，按任务选择**：
+  - 多人协作：`Paseo-Lead (Astra 6.3 / Neon / Carbon)` 三个并列主控，默认思考档分别为 `max / xhigh / high`。单会话闭环选 `Solo-AGY (Neon / Carbon / Argon)`，不同时运行两套控制面。
+  - 后端与验收：Astra 6.3 主力开发（Developer，high）、只读挑刺（Planner-GPT）、独立验收（Validator）与疑难诊断（Specialist-Astra，后三者 xhigh）。Sol 6.1 保留轻快开发（Developer，high）与异构交叉验收（Validator，xhigh）。
+  - 视觉与 PPT：Frontend-Carbon 定首轮母版，Frontend-Gemini 做常规实现和迭代。GPT 主控必须跨模型派单，不写视觉代码、不做审美裁决。
+  - 通用实现和中文文档交 Neon-Worker，小改与试读交 Fast-Worker，来源核查交 Researcher-Grok。
 - **可插拔领域扩展包**：
   - `research`（Pack A）：实验预注册、防“数字张冠李戴”持久化结果账本 `results.jsonl`、防数据泄漏校验、HPC Slurm Heartbeat + `sacct` 巡检、出版级科研绘图/写作 Skills；
   - `frontend`（Pack B）：前端审美分工 + `paseo.json` Service 反向代理 + 主控 `browser_*` 截屏验收；
@@ -25,6 +23,8 @@
 > 克隆我的私有仓库 `git@github.com:ms903/paseo-agent-kit.git` 到本地目录（如 `~/paseo-agent-kit`），严格按里面的 `INSTALL_FOR_AGENT.md` 运行安装与自检脚本（不要擅自修改其他宿主配置），并把脱敏后的校验收据贴给我。
 
 ## 手动常用命令
+
+三站启用 Astra 6.3 前，逐站执行 `codex --version`，确认 `codex-cli >= 0.177.1`，再核对宿主模型与思考档。未启用 Codex 的机器仍可使用其他可用 Provider。
 
 在仓库根目录执行（纯 Python 标准库，无第三方 pip 依赖，需宿主已安装 Paseo CLI / `@getpaseo/client`）：
 
@@ -45,13 +45,11 @@ python3 scripts/verify_setup.py
 python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```
 
-## v2.0.1 升级与修复
+## v2.1.0 升级与修复
 
-本版原生恢复 `grill-me`：5 个主控角色卡与 Contract 先自查代码、配置和日志中的事实；对真实歧义用带推荐默认项的紧凑问题问清再冻结契约，明确不凑题，契约内常规动作不重复讨批。无需安装外部消歧技能。
+从 v2.0.1 升级时保留 14 个稳定 ID，新增 `kit_orchestrator_astra`、`kit_developer_astra`、`kit_validator_astra`，共 17 个角色。Planner-GPT 和 Specialist-Astra 原地切到 Astra 6.3，Sol 6.1 的 Developer 和 Validator 只更新展示名。
 
-同写域持续打磨采用 resident，复用原 agentId；每轮只传 edit_rev 差量与最新证据。preview_ok 表示局部反馈就绪，可先呈交；用户确认收口并冻结全验达到 release_ok 后才归档。一次性槽仍收证即归档，保留 13 个稳定 ID，新增 Frontend-Carbon，共 14 个角色。
-
-转向按返工代价而非紧急程度：已自然结束直接续发；Codex 仅在途动作仍有用且能在作废写入前采纳时 steer，作废路径立即 interrupt；AGY/Grok 即时改向显式 interrupt。queue 仅用于零返工纯追加收尾。内循环覆盖靶向单测、训练冒烟、ETL 分区与单页预览，正式交付仍走全量门禁。
+6 个控制面角色与 Contract 都执行 `grill-me`：先自查代码、配置和日志，对真实歧义给出带推荐默认项的紧凑问题。已明确的要求直接推进，契约内常规动作不重复讨批。
 
 安装器自动合并宿主及全部合法隔离 kit-home 的 AGY settings.json，保留用户其他字段和自定义规则。模板同时管理 `toolPermission: "always-proceed"`、`allowNonWorkspaceAccess: true` 与 `permissions.allow/ask/deny`，保留用户显式 `strict` 并在自检拦截。Worker 使用 `accept-edits`，任务契约限定操作范围；细粒度权限启用时，日常命令/测试 allow，推送/删除/联网安装 ask，危险命令与明确凭据路径 deny，用户既有更严格规则继续有效。文件规则不等于 shell 沙箱。全目标预检拒绝 symlink 和坏 JSON，目标以 0600 原子写入；原文件备份为私密 `.agy-*.bak`。未被外部修改时回滚逐字节还原原权限；有正常后续编辑时仅撤销本次拥有项。`--repair` 自动补齐新账号，`verify_setup.py` 拦截权限/规则漂移与 strict 冲突。
 
@@ -60,11 +58,11 @@ python3 scripts/rollback.py ~/.paseo/kit-receipts/<timestamp>.journal.json
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v2.0.1 --json
+python3 scripts/upgrade.py --plan --to v2.1.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
 python3 scripts/upgrade.py --apply --fetch
 # 指定版本
-python3 scripts/upgrade.py --apply --to v2.0.1
+python3 scripts/upgrade.py --apply --to v2.1.0
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
@@ -81,15 +79,17 @@ python3 scripts/upgrade.py --rollback
 
 本地实例探测认证依次选择目标地址密码、本地凭据、`PASEO_PASSWORD`。已有本地凭据时不会被无关的环境密码覆盖；只有目标地址无密码且本地凭据不存在时才使用环境密码。
 
-## v2.0.1 的确定性协作门禁
+## v2.1.0 的确定性协作门禁
 
 需要派工参数时先物化模板，避免手拼 options 层级：
 
 ```bash
-python3 scripts/orch_ctl.py materialize --profile kit_developer_sol61 --json
+python3 scripts/orch_ctl.py materialize --profile kit_developer_astra --json
 python3 scripts/orch_ctl.py freeze --ledger /tmp/task-ledger --plan-rev r1 --checkout /path/to/clean-checkout --json
 python3 scripts/orch_ctl.py status --ledger /tmp/task-ledger --plan-rev r1 --checkout /path/to/clean-checkout --json
 ```
+
+Astra 主控的模板默认 `max` 可直接物化。切换模型或通过 `--override-thinking` 指定 `max/ultra/persistent`，须先获用户授权并传 `--user-override`。用 `--capabilities` 提供宿主快照，授权不能绕过宿主能力限制。叶子切换到 Astra 或 Neon 仍使用叶子权限，不继承主控的 `full-access`。
 
 `record-verdict` 绑定冻结候选与唯一 receipt-id；只有 validator/ci 可签 PASS。
 `monitor-check` 只在异常、终态或新里程碑返回 shouldWakeLead，普通 running 采样仅写日志。

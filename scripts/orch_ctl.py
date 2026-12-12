@@ -15,6 +15,8 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+HIGH_COST_TIERS = ('max', 'ultra', 'persistent')
+CONTROL_PREFIXES = ('kit_orchestrator_', 'kit_agy_orchestrator_')
 
 
 class GateError(Exception):
@@ -125,6 +127,21 @@ def declared_thinking_ids(model):
     return None
 
 
+def target_template(templates, source, provider, model):
+    """Match within the source authority level, independent of template order."""
+    control = source['id'].startswith(CONTROL_PREFIXES)
+    sandbox = source.get('options', {}).get('sandbox_mode')
+
+    def preference(t):
+        target_sandbox = t.get('options', {}).get('sandbox_mode')
+        general = t['id'].startswith(('kit_developer_', 'kit_worker_'))
+        return (target_sandbox != sandbox, target_sandbox is not None, not general, t['id'])
+
+    matches = (t for t in templates if (t['provider'], t['model']) == (provider, model)
+               and t['id'].startswith(CONTROL_PREFIXES) == control)
+    return min(matches, key=preference, default={})
+
+
 def materialize(a):
     templates = read_json(a.templates)
     p = copy.deepcopy(next((p for p in templates if p['id'] == a.profile), None))
@@ -138,11 +155,12 @@ def materialize(a):
         provider, model = parts
     crossed_provider = provider != p['provider']
     changed_model = (provider, model) != (p['provider'], p['model'])
-    target = next((t for t in templates if t['provider'] == provider and t['model'] == model), {})
-    thinking_profile = target if changed_model and target else p
-    thinking = a.override_thinking or thinking_profile.get('thinkingOptionId')
-    if not a.user_override and (thinking in ('max', 'ultra') or changed_model):
+    # A template's own tier is approved only for that exact profile and model.
+    if not a.user_override and (changed_model or a.override_thinking in HIGH_COST_TIERS):
         raise GateError('UNAPPROVED_TIER_ESCALATION')
+    target = target_template(templates, p, provider, model) if changed_model else p
+    thinking = a.override_thinking or (target or p).get('thinkingOptionId')
+    # Within a provider retain the role's sandbox, including read-only planners.
     defaults = target if crossed_provider else p
     options = json.loads(a.raw_options) if a.raw_options is not None else defaults.get('options')
     if options is not None and not isinstance(options, dict):
@@ -169,8 +187,6 @@ def materialize(a):
                 raise GateError('UNSUPPORTED_HOST_CAPABILITY')
             elif crossed_provider and not target:
                 mode = p.get('modeId') if p.get('modeId') in modes else None
-        elif crossed_provider:
-            mode = None
         if 'models' in cap:
             host_model = next((m for m in cap['models'] if
                                (m['id'] if isinstance(m, dict) else m) == model), None)
@@ -183,8 +199,6 @@ def materialize(a):
                     thinking = None
                 if thinking not in (tiers or {None}):
                     raise GateError('UNSUPPORTED_HOST_CAPABILITY')
-    elif crossed_provider:
-        mode = None
     sandbox = (options or {}).get('sandbox_mode')
     if a.task_access == 'readonly' and (mode == 'full-access' or sandbox == 'danger-full-access' or
                                           (sandbox != 'read-only' and not a.isolated_workdir)):

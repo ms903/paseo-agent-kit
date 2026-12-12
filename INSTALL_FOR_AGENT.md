@@ -13,6 +13,8 @@
 
 ### 第 1 步：确认参数
 
+三站部署 Astra 6.3 时，逐站执行 `codex --version`，要求 `codex-cli >= 0.177.1`。确认目标站的 Codex 提供 `gpt-6.3-astra`、`auto-review`、`full-access` 及 `high / xhigh / max`。不满足时先报告缺口，不自行升级宿主。只启用其他 Provider 时无须安装 Codex。
+
 根据用户要求确定安装的扩展包组合（`--packs`）：
 - 默认轻量通用：`core`
 - 全量（含科研、前端与文档/PPT）：`core,research,frontend,docs`
@@ -56,22 +58,20 @@ python3 scripts/verify_setup.py
    ```bash
    python3 scripts/upgrade.py --apply --fetch
    # 或指定版本
-   python3 scripts/upgrade.py --apply --to v2.0.1
+   python3 scripts/upgrade.py --apply --to v2.1.0
    ```
 
    默认 `--apply` 会尝试拉取 origin 并快进当前分支；默认拉取失败时可离线继续，`--fetch` 则要求拉取成功。`--to main` 也会先拉取并快进本地 main。`--no-fetch` 仅用于明确不联网的更新。预检或终验失败时恢复升级前分支指针及检出状态。
 2. **沙箱提权硬规**：执行更新的 Agent 若处于目录写受限沙箱（如 Codex `workspace-write`），运行 `install.py` 或 `upgrade.py --apply` 必须申请提权，以写入宿主 `~/.paseo` 配置及 `~/.codex`、`~/.gemini`、`~/.grok` 技能软链。严禁只跑 `--plan` / `--dry-run` 就宣称更新成功。
-3. **完成核对硬规**：确认更新收据 `ok == true`；再执行 `python3 scripts/verify_setup.py --json`，确认其 `ok == true` 且 `kitState.kitVersion` 与仓库 `kit.lock.json` 的 `kitVersion` 一致（当前为 `2.0.1`）。汇报脱敏结果与 `pendingProviders`。
+3. **完成核对硬规**：确认更新收据 `ok == true`；再执行 `python3 scripts/verify_setup.py --json`，确认其 `ok == true` 且 `kitState.kitVersion` 与仓库 `kit.lock.json` 的 `kitVersion` 一致（当前为 `2.1.0`）。汇报脱敏结果与 `pendingProviders`。
 
 宿主需有 `paseo + node` 及至少一个 Agent CLI（`agy` / `codex` / `grok`）。未安装 CLI 或未配置的可选 Provider 对应角色为 `pending_enable`，列入 `pendingProviders`，不导致整单回滚；零可用 Profile、三侧 Agent CLI 全缺，或已就绪 Provider 的模型/思考档/模式校验失败仍触发回滚。
 
-## v2.0.1 升级与修复
+## v2.1.0 升级与修复
 
-本版原生恢复 `grill-me`：5 个主控角色卡与 Contract 先自查代码、配置和日志中的事实；对真实歧义用带推荐默认项的紧凑问题问清再冻结契约，明确不凑题，契约内常规动作不重复讨批。无需安装外部消歧技能。
+从 v2.0.1 升级时保留 14 个稳定 ID，新增 `kit_orchestrator_astra`、`kit_developer_astra`、`kit_validator_astra`，共 17 个角色。Planner-GPT 和 Specialist-Astra 原地切到 Astra 6.3，Sol 6.1 的 Developer 和 Validator 只更新展示名。
 
-同写域持续打磨采用 resident，复用原 agentId；每轮只传 edit_rev 差量与最新证据。preview_ok 表示局部反馈就绪，可先呈交；用户确认收口并冻结全验达到 release_ok 后才归档。一次性槽仍收证即归档，保留 13 个稳定 ID，新增 Frontend-Carbon，共 14 个角色。
-
-转向按返工代价而非紧急程度：已自然结束直接续发；Codex 仅在途动作仍有用且能在作废写入前采纳时 steer，作废路径立即 interrupt；AGY/Grok 即时改向显式 interrupt。queue 仅用于零返工纯追加收尾。内循环覆盖靶向单测、训练冒烟、ETL 分区与单页预览，正式交付仍走全量门禁。
+6 个控制面角色与 Contract 都执行 `grill-me`：先自查代码、配置和日志，对真实歧义给出带推荐默认项的紧凑问题。已明确的要求直接推进，契约内常规动作不重复讨批。
 
 安装器自动合并宿主及全部合法隔离 kit-home 的 AGY settings.json，保留用户其他字段和自定义规则。模板管理 `toolPermission: "always-proceed"` + `allowNonWorkspaceAccess: true`，Worker 使用 accept-edits；日常命令/测试 allow，推送/删除/联网安装 ask，危险命令与明确凭据路径 deny。文件规则不等于 shell 沙箱，用户既有更严格规则继续有效。全目标预检拒绝 symlink 和坏 JSON，目标以 0600 原子写入；原文件备份为私密 `.agy-*.bak`。未被外部修改时回滚逐字节还原原权限；有正常后续编辑时仅撤销本次拥有项。`--repair` 自动补齐新账号，`verify_setup.py` 拦截权限/规则漂移与 strict 冲突。
 
@@ -80,9 +80,9 @@ python3 scripts/verify_setup.py
 ```bash
 # 看状态与升级差异：默认严格只读，不切换 checkout
 python3 scripts/upgrade.py --check --json
-python3 scripts/upgrade.py --plan --to v2.0.1 --json
+python3 scripts/upgrade.py --plan --to v2.1.0 --json
 # 执行：测试目标版本、继承既有安装参数、强制终验，失败自动回滚
-python3 scripts/upgrade.py --apply --to v2.0.1
+python3 scripts/upgrade.py --apply --to v2.1.0
 # 仓库搬迁后修复软链；已有缓存直接复用
 python3 scripts/upgrade.py --repair
 # 回退最近一次成功安装/升级
@@ -95,9 +95,14 @@ python3 scripts/upgrade.py --rollback
 
 本地实例探测认证依次选择目标地址密码、本地凭据、`PASEO_PASSWORD`。已有本地凭据时不会被无关的环境密码覆盖；只有目标地址无密码且本地凭据不存在时才使用环境密码。
 
-## v2.0.1 安装后新增能力
+## v2.1.0 安装后核对
 
-确认共有 14 个稳定 Profile，包含 `kit_frontend_carbon`；通过已安装的
-`paseo-orchestrate/references/` 读取验收与交接参考。运行协议门禁使用仓库
-`scripts/orch_ctl.py`，不是手改安装状态。安装事务仍由既有四个脚本负责，
-升级前保留原仓库目录，确保 rollback 恢复的旧技能软链仍可读。
+在 `verify_setup.py --json` 的 `kitProfiles` 中核对 17 个角色：
+
+- 6 个控制面：`Paseo-Lead (Astra 6.3 / Neon / Carbon)` 并列主控，另有三个 Solo-AGY 单会话角色。
+- 6 个 Codex 叶子：Astra 6.3 主力开发、只读挑刺、独立验收与诊断；Sol 6.1 轻快开发与异构交叉验收。全部 7 个 Codex 角色都必须关闭 `multi_agent_v2`，只有 Astra 主控可用 `full-access`。
+- 其余 5 个叶子：Neon-Worker、Fast-Worker、Frontend-Carbon、Frontend-Gemini、Researcher-Grok。
+
+运行时用 `scripts/orch_ctl.py materialize`。Astra 主控默认 `max`，切换模型或显式指定 `max/ultra/persistent` 需用户授权并传 `--user-override`，仍受 `--capabilities` 宿主快照限制。不要把临时升档写回安装配置。
+
+升级前保留原仓库目录，确保回滚恢复的旧技能软链仍可读。验收与交接参考位于已安装的 `paseo-orchestrate/references/`。

@@ -45,10 +45,13 @@ class OrchGateTest(unittest.TestCase):
     def test_grill_me_control_plane_contract(self):
         profiles = {p['id']: p for p in json.loads(
             (ROOT / 'config/agent-profiles.template.json').read_text())}
-        ids = ('kit_orchestrator_neon', 'kit_orchestrator_carbon',
+        ids = ('kit_orchestrator_astra', 'kit_orchestrator_neon', 'kit_orchestrator_carbon',
                'kit_agy_orchestrator_neon', 'kit_agy_orchestrator_carbon',
                'kit_agy_orchestrator_argon')
         sections = {}
+        for required in ('严禁编业务代码', '严禁亲跑运维', 'Frontend-Carbon', 'Frontend-Gemini',
+                         '严禁 GPT', '严禁启用 Codex 内置子代理', 'spawn_agent', 'Paseo MCP', 'scripts/orch_ctl.py'):
+            self.assertIn(required, profiles['kit_orchestrator_astra']['systemPrompt'])
         for pid in ids:
             prompt = profiles[pid]['systemPrompt']
             sections[pid] = (prompt.split('## 协作\n', 1)[1]
@@ -64,15 +67,17 @@ class OrchGateTest(unittest.TestCase):
     def test_vm1_materialization_safety(self):
         profiles = json.loads((ROOT / 'config/agent-profiles.template.json').read_text())
         codex = [p for p in profiles if p['provider'] == 'codex']
-        self.assertEqual(len(codex), 4)
+        self.assertEqual(len(profiles), 17)
+        self.assertEqual(len(codex), 7)
         for p in codex:
             r = self.call('materialize', '--profile', p['id'])
             self.assertIs(r['settings']['features']['features']['multi_agent_v2'], False)
             self.assertTrue(r['notifyOnFinish'])
             self.call('materialize', '--profile', p['id'], '--raw-options', '{"multi_agent_v2":false}', error='CODEX_OPTIONS_FLATTENED')
-            for tier in ('max', 'ultra'):
+        for p in profiles:
+            for tier in ('max', 'ultra', 'persistent'):
                 self.call('materialize', '--profile', p['id'], '--override-thinking', tier, error='UNAPPROVED_TIER_ESCALATION')
-        pid = codex[0]['id']
+        pid = 'kit_developer_sol61'
         self.call('materialize', '--profile', pid, '--override-provider', 'codex/new', error='UNAPPROVED_TIER_ESCALATION')
         r = self.call('materialize', '--profile', pid, '--user-override', '--override-provider', 'codex/new', '--override-thinking', 'max')
         self.assertTrue(all(r['contractParity'].values()))
@@ -88,6 +93,52 @@ class OrchGateTest(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertTrue(callable(module.execute))
+
+    def test_astra_template_and_high_cost_host_limits(self):
+        caps = self.root / 'codex.json'
+        caps.write_text(json.dumps({'providers': [dict(provider='codex', modes=['full-access', 'auto-review'],
+            models=[dict(id='gpt-6.3-astra', thinkingOptions=[{'id': t} for t in ('high', 'max', 'ultra', 'persistent')]),
+                    dict(id='gpt-6.1-sol', thinkingOptions='high, xhigh, max')])]}))
+        args = ('materialize', '--capabilities', str(caps), '--profile')
+        lead = self.call(*args, 'kit_orchestrator_astra')['settings']
+        self.assertEqual((lead['modeId'], lead['thinkingOptionId']), ('full-access', 'max'))
+        self.assertIs(lead['features']['features']['multi_agent_v2'], False)
+        for tier in ('max', 'ultra', 'persistent'):
+            result = self.call(*args, 'kit_developer_astra', '--user-override', '--override-thinking', tier)
+            self.assertEqual(result['settings']['thinkingOptionId'], tier)
+            self.assertTrue(all(result['contractParity'].values()))
+        self.call(*args, 'kit_developer_sol61', '--user-override', '--override-thinking', 'persistent',
+                  error='UNSUPPORTED_HOST_CAPABILITY')
+        switch = (*args, 'kit_orchestrator_neon', '--override-provider', 'codex/gpt-6.3-astra')
+        self.call(*switch, error='UNAPPROVED_TIER_ESCALATION')
+        self.assertEqual(self.call(*switch, '--user-override')['settings']['thinkingOptionId'], 'max')
+
+    def test_model_switch_preserves_authority_and_sandbox(self):
+        profiles = json.loads((ROOT / 'config/agent-profiles.template.json').read_text())
+        templates = self.root / 'reordered.json'
+        templates.write_text(json.dumps(profiles[::-1]))
+        astra, neon = 'codex/gpt-6.3-astra', 'antigravity/gemini-4-neon'
+        for source, target, mode, tier, sandbox in (
+                ('kit_worker_neon', astra, 'auto-review', 'high', None),
+                ('kit_developer_sol61', astra, 'auto-review', 'high', None),
+                ('kit_validator_sol61', astra, 'auto-review', 'xhigh', 'workspace-write'),
+                ('kit_developer_astra', neon, 'accept-edits', 'xhigh', None),
+                ('kit_fast_worker_hydrogen', neon, 'accept-edits', 'xhigh', None),
+                ('kit_orchestrator_astra', neon, 'full-access', 'xhigh', None),
+                ('kit_orchestrator_carbon', astra, 'full-access', 'max', None)):
+            for extra in ((), ('--templates', str(templates))):
+                with self.subTest(source=source, target=target, extra=extra):
+                    r = self.call('materialize', '--profile', source, '--user-override',
+                                  '--override-provider', target, *extra)
+                    settings = r['settings']
+                    self.assertEqual((settings['modeId'], settings['thinkingOptionId']), (mode, tier))
+                    self.assertEqual(settings.get('features', {}).get('sandbox_mode'), sandbox)
+                    if target == astra:
+                        self.assertIs(settings['features']['features']['multi_agent_v2'], False)
+        # A Solo-AGY model with no leaf template must never donate full access.
+        solo = self.call('materialize', '--profile', 'kit_developer_astra', '--user-override',
+                         '--override-provider', 'antigravity/gemini-pro-orchestrator-neon')
+        self.assertNotIn('modeId', solo['settings'])
 
     def test_vm2_freeze_and_false_green(self):
         repo = self.root / 'repo'
@@ -399,7 +450,8 @@ class OrchGateTest(unittest.TestCase):
         for source, provider, model, tiers, expected in (
                 ('kit_worker_neon', 'antigravity', 'gemini-pro-orchestrator-neon', [], None),
                 ('kit_developer_sol61', 'antigravity', 'gemini-pro-orchestrator-neon', [], None),
-                ('kit_developer_sol61', 'codex', 'gpt-6.2-astra', ['xhigh'], 'xhigh'),
+                ('kit_developer_sol61', 'codex', 'gpt-6.3-astra', ['high', 'xhigh', 'max'], 'high'),
+                ('kit_validator_astra', 'codex', 'gpt-6.1-sol', ['high', 'xhigh'], 'xhigh'),
                 ('kit_developer_sol61', 'codex', 'unknown', [], None),
                 ('kit_developer_sol61', 'antigravity', 'unknown', [], None),
                 ('kit_frontend_gemini', 'codex', 'unknown', ['xhigh'], 'xhigh')):
